@@ -623,6 +623,20 @@ fn set_hide_explicit(state: State<'_, AppState>, enabled: bool) {
 }
 
 #[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    if url != "https://github.com/rynekryz/melissm" {
+        return Err("blocked".into());
+    }
+    std::process::Command::new("xdg-open")
+        .arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 fn get_queue(state: State<'_, AppState>) -> Snapshot {
     state.queue.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
 }
@@ -1211,7 +1225,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, get_queue, play_tracks, play_radio, play_at,
+            search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
             set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autocache, set_autoload,

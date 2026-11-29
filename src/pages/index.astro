@@ -7,8 +7,9 @@ import Layout from '../layouts/Layout.astro';
       <h1 id="greeting" class="text-5xl font-semibold tracking-tight"></h1>
       <p id="greet-sub" class="mt-2 text-on-surface-variant"></p>
     </div>
-    <button id="profile-btn" class="press grid size-14 shrink-0 place-items-center rounded-full bg-surface-container-high shadow-lg shadow-black/20 transition-colors hover:bg-surface-container-highest" aria-label="Profile">
+    <button id="profile-btn" class="press relative grid size-14 shrink-0 place-items-center overflow-hidden rounded-full bg-surface-container-high shadow-lg shadow-black/20 transition-colors hover:bg-surface-container-highest" aria-label="Profile">
       <span id="profile-initial" class="ms text-2xl text-on-surface-variant">person</span>
+      <img id="profile-photo" alt="" class="absolute inset-0 size-full object-cover hidden" />
     </button>
   </div>
   <div id="sections" class="space-y-10">
@@ -47,8 +48,19 @@ import Layout from '../layouts/Layout.astro';
     };
     const paintProfile = () => {
       const el = document.getElementById('profile-initial');
-      if (!el) return;
-      const name = getProfile().name.trim();
+      const photo = document.getElementById('profile-photo') as HTMLImageElement | null;
+      if (!el || !photo) return;
+      const profile = getProfile();
+      const name = profile.name.trim();
+      if (profile.photo) {
+        photo.src = profile.photo;
+        photo.classList.remove('hidden');
+        el.classList.add('hidden');
+        return;
+      }
+      photo.removeAttribute('src');
+      photo.classList.add('hidden');
+      el.classList.remove('hidden');
       el.textContent = name ? name[0]!.toUpperCase() : 'person';
       el.classList.toggle('ms', !name);
     };

@@ -12,6 +12,7 @@ export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 export const search = (query: string) => invoke<Track[]>('search', { query });
 export const suggestions = (input: string) => invoke<string[]>('suggestions', { input });
 export const setHideExplicit = (enabled: boolean) => invoke('set_hide_explicit', { enabled });
+export const openExternal = (url: string) => invoke('open_external', { url });
 export const searchSections = (query: string, filter: string) =>
   invoke<SearchSection[]>('search_sections', { query, filter });
 export const playlistsForYou = (query: string) => invoke<Track[]>('playlists_for_you', { query });
