@@ -4,6 +4,7 @@
     <button id="q-clear" class="press grid size-9 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Clear upcoming"><span class="ms text-on-surface-variant">clear_all</span></button>
   </div>
   <div id="queue-list" class="flex-1 overflow-y-auto pr-2"></div>
+  <button id="q-more" style="display:none" class="press mt-2 h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-surface-container-high text-sm font-medium hover:bg-surface-container-highest"><span class="ms text-[20px]">expand_more</span>Load more</button>
 </div>
 
 <div id="lyrics-panel" inert aria-hidden="true" class="lyrics-glass fixed right-3 top-3 bottom-[108px] z-50 flex w-[380px] translate-x-[115%] flex-col rounded-[28px] p-4 shadow-2xl shadow-black/40 transition-transform duration-500 [transition-timing-function:var(--spring)]">
@@ -134,7 +135,7 @@
 <script>
   import { current, cycleRepeat, next, onError, previous, playAt, removeFromQueue, moveInQueue, clearUpcoming, seek, setVolume, subscribe, toggle, toggleShuffle, type PlayerState } from '../lib/player';
   import { isLiked, refreshHistory, toggleLike } from '../lib/library';
-  import { getSettings, isTauri, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom } from '../lib/api';
+  import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom } from '../lib/api';
   import { artUrl, cachedArt, esc, fmt, hydrateArt } from '../lib/ui';
   import { navigate } from 'astro:transitions/client';
 
@@ -169,6 +170,7 @@
   const panel = $('lyrics-panel');
   const qPanel = $('queue-panel');
   const qList = $('queue-list');
+  const qMore = $('q-more');
   const lyrFull = $('lyr-full');
   const lfBody = $('lf-body');
   const fplBody = $('fpl-body');
@@ -282,6 +284,7 @@
       prevQueueIds = new Set(s.tracks.map((t) => t.id));
       void hydrateArt(qList, s.tracks);
     }
+    qMore.style.display = s.tracks.length ? 'flex' : 'none';
     if (qIndex === s.index) return;
     qIndex = s.index;
     qList.querySelectorAll<HTMLElement>('.qrow').forEach((row) => {
@@ -313,6 +316,19 @@
     playAt(+row.dataset.i!);
   });
   $('q-clear').onclick = clearUpcoming;
+  qMore.addEventListener('click', async () => {
+    const btn = qMore as HTMLButtonElement;
+    if (btn.disabled) return;
+    btn.disabled = true;
+    const label = qMore.innerHTML;
+    qMore.innerHTML = '<span class="ms text-[20px]">hourglass_empty</span>Loading…';
+    try {
+      await loadMoreQueue();
+    } finally {
+      qMore.innerHTML = label;
+      btn.disabled = false;
+    }
+  });
   const setQueue = (open: boolean) => {
     qPanel.classList.toggle('-translate-x-[115%]', !open);
     qPanel.classList.toggle('open', open);

@@ -642,6 +642,14 @@ fn get_queue(state: State<'_, AppState>) -> Snapshot {
 }
 
 #[tauri::command]
+async fn load_more_queue(app: AppHandle) -> Result<bool, String> {
+    if load_more_playlist(app.clone()).await {
+        return Ok(true);
+    }
+    Ok(extend_radio(app).await)
+}
+
+#[tauri::command]
 async fn play_tracks(
     app: AppHandle,
     tracks: Vec<Track>,
@@ -1225,7 +1233,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, play_tracks, play_radio, play_at,
+            search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, load_more_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
             set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autocache, set_autoload,

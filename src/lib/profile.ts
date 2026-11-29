@@ -3,7 +3,7 @@ import { esc } from './ui';
 export type Profile = { name: string; genres: string[]; photo: string };
 
 const KEY = 'melissm.profile';
-const GENRES = ['Pop', 'Hip hop', 'R&B', 'Rock', 'Indie', 'Electronic', 'Metal', 'Jazz', 'Classical', 'K-pop', 'Country', 'Latin'];
+const GENRES = ['Pop', 'Hip hop', 'R&B', 'Rock', 'Indie', 'Electronic', 'Lo-fi', 'Phonk', 'Funk', 'Metal', 'Jazz', 'Classical', 'K-pop', 'Country', 'Latin'];
 
 export function getProfile(): Profile {
   try {
