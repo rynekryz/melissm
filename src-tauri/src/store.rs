@@ -28,7 +28,7 @@ pub struct PlaylistMeta {
 }
 
 fn tcols() -> &'static str {
-    "id, title, artist, album, duration, thumbnail, artist_id, is_album"
+    "id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit"
 }
 
 fn row_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
@@ -45,6 +45,7 @@ fn row_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
         is_playlist: false,
         is_video: false,
         is_profile: false,
+        explicit: r.get::<_, i64>(8)? != 0,
     })
 }
 
@@ -78,19 +79,22 @@ impl Store {
         if let Err(e) = conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS likes(
                 pos INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT NULL, title TEXT, artist TEXT,
-                album TEXT, duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER);
+                album TEXT, duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS history(
                 played_at INTEGER PRIMARY KEY, id TEXT, title TEXT, artist TEXT, album TEXT,
-                duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER);
+                duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, created_at INTEGER);
             CREATE TABLE IF NOT EXISTS playlist_tracks(
                 pid INTEGER, pos INTEGER, id TEXT, title TEXT, artist TEXT, album TEXT,
-                duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, PRIMARY KEY(pid,pos));
+                duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0, PRIMARY KEY(pid,pos));
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS lyrics(id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER);
             CREATE TABLE IF NOT EXISTS lyrics_cache(id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER);",
         ) {
             crate::log::line(&format!("store schema failed: {e}"));
+        }
+        for table in ["likes", "history", "playlist_tracks"] {
+            let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN is_explicit INTEGER DEFAULT 0"), []);
         }
         let _ = conn.execute("DELETE FROM settings WHERE key IN ('fusion', 'fusion_ui')", []);
         Self { conn: Mutex::new(conn), dirty: AtomicBool::new(false), last_ts: AtomicI64::new(0), work }
@@ -170,9 +174,9 @@ impl Store {
             let min: Option<i64> = conn.query_row("SELECT MIN(pos) FROM likes", [], |r| r.get(0)).ok();
             let pos = min.unwrap_or(0) - 1;
             let _ = conn.execute(
-                "INSERT OR IGNORE INTO likes(pos, id, title, artist, album, duration, thumbnail, artist_id, is_album)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                params![pos, t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64],
+                "INSERT OR IGNORE INTO likes(pos, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![pos, t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64],
             );
             true
         };
@@ -206,11 +210,11 @@ impl Store {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let _ = conn.execute("DELETE FROM history WHERE id = ?", params![t.id]);
         let _ = conn.execute(
-            "INSERT OR REPLACE INTO history(played_at, id, title, artist, album, duration, thumbnail, artist_id, is_album)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO history(played_at, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 ts,
-                t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64
+                t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64
             ],
         );
         let _ = conn.execute(
@@ -235,9 +239,9 @@ impl Store {
         self.touch();
         for t in likes {
             let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
-                "INSERT OR IGNORE INTO likes(id, title, artist, album, duration, thumbnail, artist_id, is_album)
-                 VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-                params![t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64],
+                "INSERT OR IGNORE INTO likes(id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64],
             );
         }
         for t in history {
@@ -328,8 +332,8 @@ impl Store {
             return;
         }
         let Ok(mut stmt) = tx.prepare(
-            "INSERT INTO playlist_tracks(pid, pos, id, title, artist, album, duration, thumbnail, artist_id, is_album)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO playlist_tracks(pid, pos, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         ) else {
             return;
         };
@@ -337,15 +341,16 @@ impl Store {
             if stmt
                 .execute(params![
                     pid,
-                i as i64 + 1,
-                x.id,
-                x.title,
-                x.artist,
-                x.album,
-                x.duration,
-                x.thumbnail,
-                x.artist_id,
-                    x.is_album as i64
+                    i as i64 + 1,
+                    x.id,
+                    x.title,
+                    x.artist,
+                    x.album,
+                    x.duration,
+                    x.thumbnail,
+                    x.artist_id,
+                    x.is_album as i64,
+                    x.explicit as i64
                 ])
                 .is_err()
             {
@@ -401,19 +406,14 @@ impl Store {
         self.touch();
     }
 
-    pub fn cached_lyrics(&self, id: &str) -> Option<String> {
-        let (json, updated): (String, i64) = self
-            .conn
+    pub fn cached_lyrics_any(&self, id: &str) -> Option<String> {
+        self.conn
             .lock()
             .unwrap()
-            .query_row("SELECT json, updated_at FROM lyrics_cache WHERE id = ?", params![id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row("SELECT json FROM lyrics_cache WHERE id = ?", params![id], |r| r.get(0))
             .optional()
             .ok()
-            .flatten()?;
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-        (now - updated < 7 * 24 * 60 * 60).then_some(json)
+            .flatten()
     }
 
     pub fn save_cached_lyrics(&self, id: &str, json: &str) {

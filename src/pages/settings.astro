@@ -116,6 +116,13 @@ import Layout from '../layouts/Layout.astro';
         <button data-artq={q.id} class="chip">{q.label}</button>
       ))}
     </div>
+    <div class="mb-6 flex items-center justify-between">
+      <div>
+        <p class="font-medium">Hide explicit songs</p>
+        <p class="text-sm text-on-surface-variant">Explicit tracks stay out of search, albums, playlists and queues.</p>
+      </div>
+      <button id="explicit-toggle" class="switch" data-on="false"><span class="knob"></span></button>
+    </div>
     <p class="mb-4 text-sm text-on-surface-variant">Speed and pitch apply to whatever is playing, right away.</p>
     <div class="mb-4 flex flex-wrap items-center gap-4">
       <span class="ms text-on-surface-variant">transition_fade</span>
@@ -225,7 +232,7 @@ import Layout from '../layouts/Layout.astro';
 </Layout>
 <script>
   import { loadOpts, saveOpts, pushTheme, applyScaleSoon, type ThemeOpts } from '../lib/theme';
-  import { cacheClear, cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutocache, setAutoload, setPanelClose, setSpeed, setPitch, setEq, systemScale } from '../lib/api';
+  import { cacheClear, cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutocache, setAutoload, setHideExplicit, setPanelClose, setSpeed, setPitch, setEq, systemScale } from '../lib/api';
   import { getQuality, getVolume, setVolume, setQuality, setCrossfade, type Quality } from '../lib/player';
   import { clearLikes, clearHistory, deletePlaylist, getPlaylists, initLibrary } from '../lib/library';
   import { confirmDialog, esc, getArtQuality, setArtQuality, type ArtQuality } from '../lib/ui';
@@ -258,6 +265,7 @@ import Layout from '../layouts/Layout.astro';
     const dataStatus = document.getElementById('data-status')!;
     const qualityGroup = document.getElementById('quality-group')!;
     const artQualityGroup = document.getElementById('art-quality-group')!;
+    const explicitToggle = document.getElementById('explicit-toggle')!;
     const speedSlider = document.getElementById('speed-slider')!;
     const speedInput = document.getElementById('speed-input') as HTMLInputElement;
     const speedLabel = document.getElementById('speed-label')!;
@@ -342,6 +350,7 @@ import Layout from '../layouts/Layout.astro';
       qualityGroup.querySelectorAll<HTMLButtonElement>('[data-quality]').forEach((b) =>
         b.classList.toggle('on', b.dataset.quality === q),
       );
+      explicitToggle.dataset.on = String(localStorage.getItem('melissm.explicit') === '1');
       const aq = getArtQuality();
       artQualityGroup.dataset.value = aq;
       artQualityGroup.querySelectorAll<HTMLButtonElement>('[data-artq]').forEach((b) =>
@@ -523,6 +532,13 @@ import Layout from '../layouts/Layout.astro';
       paint();
       window.dispatchEvent(new Event('melissm:art-quality'));
     });
+    explicitToggle.addEventListener('click', () => {
+      const on = explicitToggle.dataset.on !== 'true';
+      explicitToggle.dataset.on = String(on);
+      localStorage.setItem('melissm.explicit', on ? '1' : '0');
+      void setHideExplicit(on);
+      window.dispatchEvent(new Event('melissm:explicit'));
+    });
     let speedRaf = 0;
     let pendingSpeed = 1;
     const sendSpeed = (value: number) => {
@@ -623,6 +639,9 @@ import Layout from '../layouts/Layout.astro';
       localStorage.removeItem('melissm.crossfade');
       localStorage.removeItem('melissm.anim');
       localStorage.removeItem('melissm.art');
+      localStorage.removeItem('melissm.explicit');
+      localStorage.removeItem('melissm.profile');
+      void setHideExplicit(false);
       localStorage.removeItem('melissm.custom-color');
       localStorage.removeItem('melissm.lyrics_offset');
       void lyricsSetOffset(0);
@@ -647,6 +666,7 @@ import Layout from '../layouts/Layout.astro';
       cacheToggle.dataset.on = 'true';
       autoloadToggle.dataset.on = 'true';
       panelToggle.dataset.on = 'true';
+      explicitToggle.dataset.on = 'false';
       eq.forEach((g, i) => void setEq(i, g));
       paintLyrOffset();
       paint();

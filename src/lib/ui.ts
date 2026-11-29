@@ -1,4 +1,5 @@
 import { navigate } from 'astro:transitions/client';
+import { cachedArts } from './api';
 import { addToQueue, current, playQueue, playRadio, subscribe, type Track } from './player';
 import { addToPlaylist, createPlaylist, getPlaylists, isLiked, toggleLike } from './library';
 
@@ -37,9 +38,26 @@ const artPixels = (css: number) => {
 
 export const artUrl = (url: string, css = 168) => fit(url, artPixels(css));
 
+export async function cachedArt(id: string) {
+  const hits = await cachedArts([id]).catch(() => [] as [string, string][]);
+  return hits[0]?.[1];
+}
+
+export async function hydrateArt(el: HTMLElement, tracks: Track[]) {
+  const ids = [...new Set(tracks.map((t) => t.id))];
+  if (!ids.length) return;
+  const hits = await cachedArts(ids).catch(() => [] as [string, string][]);
+  if (!hits.length || !el.isConnected) return;
+  const map = new Map(hits);
+  el.querySelectorAll<HTMLImageElement>('img[data-art-id]').forEach((img) => {
+    const data = map.get(img.dataset.artId!);
+    if (data) img.src = data;
+  });
+}
+
 const art = (t: Track, cls: string, css = 168) =>
   t.thumbnail
-    ? `<img src="${esc(artUrl(t.thumbnail, css))}" alt="" loading="lazy" decoding="async" data-art="${esc(t.thumbnail)}" data-artcss="${css}" class="${cls} object-cover bg-surface-container-highest">`
+    ? `<img src="${esc(artUrl(t.thumbnail, css))}" alt="" loading="lazy" decoding="async" data-art="${esc(t.thumbnail)}" data-art-id="${esc(t.id)}" data-artcss="${css}" class="${cls} object-cover bg-surface-container-highest">`
     : `<div class="${cls} grid place-items-center bg-surface-container-highest"><span class="ms text-on-surface-variant opacity-60">${t.is_profile || t.is_artist ? 'person' : t.is_album || t.is_playlist ? 'album' : 'music_note'}</span></div>`;
 
 let activeId: string | undefined;
@@ -53,12 +71,17 @@ const markActive = (force = false) => {
 };
 if (typeof document !== 'undefined') subscribe(() => markActive());
 
+export const hideExplicit = () => typeof localStorage !== 'undefined' && localStorage.getItem('melissm.explicit') === '1';
+
+export const visibleTracks = (tracks: Track[]) => (hideExplicit() ? tracks.filter((t) => !t.explicit) : tracks);
+
 export type TrackOpts = { onUnlike?: () => void; onRemove?: (t: Track) => void; radio?: boolean };
 
 const prevTrackIds = new WeakMap<HTMLElement, Set<string>>();
 const prevCardIds = new WeakMap<HTMLElement, Set<string>>();
 
 export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts = {}) {
+  tracks = visibleTracks(tracks);
   if (!tracks.length) {
     prevTrackIds.set(el, new Set());
     el.innerHTML = '<p class="px-2 py-6 text-on-surface-variant">Nothing here yet.</p>';
@@ -74,7 +97,7 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
         const delay = fresh ? ` style="animation-delay:${Math.min(born++, 16) * 40}ms"` : '';
         return `<div class="track${fresh ? ' track-in' : ''}" data-i="${i}" data-id="${t.id}"${delay}>
         ${art(t, 'size-14 rounded-2xl shrink-0', 56)}
-        <div class="min-w-0 flex-1"><div class="truncate font-medium">${esc(t.title)}</div><div class="truncate text-sm opacity-70">${t.artist_id && !t.is_album ? `<span data-artist class="cursor-pointer py-2 hover:font-semibold">${esc(t.artist)}</span>` : esc(t.artist)}${t.album && !t.is_album ? ' • ' + esc(t.album) : ''}</div></div>
+        <div class="min-w-0 flex-1"><div class="flex min-w-0 items-center gap-2"><div class="truncate font-medium">${esc(t.title)}</div>${t.explicit ? '<span class="explicit">E</span>' : ''}</div><div class="truncate text-sm opacity-70">${t.artist_id && !t.is_album ? `<span data-artist class="cursor-pointer py-2 hover:font-semibold">${esc(t.artist)}</span>` : esc(t.artist)}${t.album && !t.is_album ? ' • ' + esc(t.album) : ''}</div></div>
         <button data-next class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Play next"><span class="ms text-on-surface-variant">playlist_play</span></button>
         <button data-add class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Add to queue"><span class="ms text-on-surface-variant">playlist_add</span></button>
         <button data-pl class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Add to playlist"><span class="ms text-on-surface-variant">library_add</span></button>
@@ -128,6 +151,7 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
     else playQueue(tracks, +row.dataset.i!);
   };
   markActive(true);
+  void hydrateArt(el, tracks);
 }
 
 let plMenu: HTMLElement | null = null;
@@ -256,6 +280,7 @@ function openPlaylistMenu(anchor: HTMLElement, track: Track) {
 }
 
 export function renderCards(el: HTMLElement, tracks: Track[], opts: { row?: boolean; round?: boolean } = {}) {
+  tracks = visibleTracks(tracks);
   if (!tracks.length) {
     prevCardIds.set(el, new Set());
     el.innerHTML = '';
@@ -291,4 +316,5 @@ export function renderCards(el: HTMLElement, tracks: Track[], opts: { row?: bool
     playQueue(tracks, +row.dataset.i!);
   };
   markActive(true);
+  void hydrateArt(el, tracks);
 }

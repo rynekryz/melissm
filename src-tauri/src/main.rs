@@ -130,31 +130,27 @@ fn update_now_playing(app: &AppHandle, t: &Track) {
 fn update_artwork(app: AppHandle, t: Track) {
     let opts: State<SharedOpts> = app.state();
     let source_artwork = matches!(opts.lock().unwrap_or_else(|e| e.into_inner()).source, theming::Source::Artwork);
-    if !source_artwork {
-        return;
-    }
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let id = t.id.clone();
-        let thumb = t.thumbnail.clone();
-        let path = if let Some(p) = state.cache.art_plain(&id) {
+        let path = if let Some(p) = state.cache.art_plain(&t.id) {
             Some(p)
+        } else if t.thumbnail.is_empty() {
+            None
         } else {
-            if thumb.is_empty() {
-                None
-            } else {
-                match state.yt.http.get(&thumb).send().await {
-                    Ok(r) if r.status().is_success() => match r.bytes().await {
-                        Ok(bytes) => {
-                            let _ = state.cache.store_art(&id, &bytes);
-                            state.cache.art_plain(&id)
-                        }
-                        Err(_) => None,
-                    },
-                    _ => None,
-                }
+            match state.yt.http.get(&t.thumbnail).send().await {
+                Ok(r) if r.status().is_success() => match r.bytes().await {
+                    Ok(bytes) => {
+                        let _ = state.cache.store_art(&t.id, &bytes);
+                        state.cache.art_plain(&t.id)
+                    }
+                    Err(_) => None,
+                },
+                _ => None,
             }
         };
+        if !source_artwork {
+            return;
+        }
         theming::set_artwork(path);
         let opts: State<SharedOpts> = app.state();
         let snapshot = opts.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -178,7 +174,7 @@ async fn resolve_url(state: &AppState, id: &str, quality: &str) -> Result<(Strin
     Ok((url, dur, ua.to_string()))
 }
 
-fn cache_track(http: reqwest::Client, cache: Cache, id: String, url: String) {
+fn cache_track(http: reqwest::Client, cache: Cache, store: std::sync::Arc<Store>, track: Track, url: String) {
     if url.starts_with("file:") {
         return;
     }
@@ -186,7 +182,9 @@ fn cache_track(http: reqwest::Client, cache: Cache, id: String, url: String) {
         if let Ok(r) = http.get(&url).send().await {
             if r.status().is_success() {
                 if let Ok(bytes) = r.bytes().await {
-                    let _ = cache.store_audio(&id, &bytes);
+                    if cache.store_audio(&track.id, &bytes).is_ok() {
+                        let _ = lyrics::fetch(&store, &http, &track.id, &track.title, &track.artist, &track.album, track.duration).await;
+                    }
                 }
             }
         }
@@ -242,7 +240,7 @@ async fn start_index(app: AppHandle, i: usize, push_history: bool) {
     } else if matches!(state.store.setting("autocache").as_deref(), Some("1") | None)
         && !state.cache.has_audio(&t.id)
     {
-        cache_track(state.yt.http.clone(), state.cache.clone(), t.id.clone(), url.clone());
+        cache_track(state.yt.http.clone(), state.cache.clone(), state.store.clone(), t.clone(), url.clone());
     }
     {
         let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -284,6 +282,7 @@ async fn adopt_index(app: AppHandle, i: usize, push_history: bool) {
 
 async fn extend_radio(app: AppHandle) -> bool {
     let state = app.state::<AppState>();
+    let hide = state.store.setting("hide_explicit").as_deref() == Some("1");
     let (cur, id) = {
         let q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
         match q.current() {
@@ -298,7 +297,7 @@ async fn extend_radio(app: AppHandle) -> bool {
     let room = MAX_AUTO_QUEUE.saturating_sub(q.tracks.len());
     let fresh: Vec<Track> = related
         .into_iter()
-        .filter(|r| !q.tracks.iter().any(|t| t.id == r.id))
+        .filter(|r| !(hide && r.explicit) && !q.tracks.iter().any(|t| t.id == r.id))
         .take(25.min(room))
         .collect();
     let added = fresh.len();
@@ -374,6 +373,7 @@ async fn advance(app: AppHandle, force: Option<usize>, manual: bool) {
 
 async fn load_more_playlist(app: AppHandle) -> bool {
     let state = app.state::<AppState>();
+    let hide = state.store.setting("hide_explicit").as_deref() == Some("1");
     let cont = state.queue.lock().unwrap_or_else(|e| e.into_inner()).cont.clone();
     let Some(token) = cont else { return false };
     let (fresh, next) = match state.yt.album_more(&token).await {
@@ -384,7 +384,7 @@ async fn load_more_playlist(app: AppHandle) -> bool {
     let room = MAX_AUTO_QUEUE.saturating_sub(q.tracks.len());
     let added: Vec<Track> = fresh
         .into_iter()
-        .filter(|r| !q.tracks.iter().any(|t| t.id == r.id))
+        .filter(|r| !(hide && r.explicit) && !q.tracks.iter().any(|t| t.id == r.id))
         .take(50.min(room))
         .collect();
     let added_n = added.len();
@@ -579,6 +579,11 @@ async fn search(state: State<'_, AppState>, query: String) -> Result<Vec<Track>,
 }
 
 #[tauri::command]
+async fn suggestions(state: State<'_, AppState>, input: String) -> Result<Vec<String>, String> {
+    state.yt.suggestions(&input).await
+}
+
+#[tauri::command]
 async fn search_sections(
     state: State<'_, AppState>,
     query: String,
@@ -610,6 +615,11 @@ async fn album_more(state: State<'_, AppState>, token: String) -> Result<(Vec<in
 #[tauri::command]
 async fn artist(state: State<'_, AppState>, id: String) -> Result<innertube::ArtistPage, String> {
     state.yt.artist(&id).await
+}
+
+#[tauri::command]
+fn set_hide_explicit(state: State<'_, AppState>, enabled: bool) {
+    state.store.set_setting("hide_explicit", if enabled { "1" } else { "0" });
 }
 
 #[tauri::command]
@@ -791,6 +801,13 @@ fn set_autoload(state: State<'_, AppState>, enabled: bool) {
 #[tauri::command]
 fn cache_info(state: State<'_, AppState>) -> u64 {
     state.cache.size()
+}
+
+#[tauri::command]
+fn cached_arts(state: State<'_, AppState>, ids: Vec<String>) -> Vec<(String, String)> {
+    ids.into_iter()
+        .filter_map(|id| state.cache.art_data(&id).map(|data| (id, data)))
+        .collect()
 }
 
 #[tauri::command]
@@ -1194,11 +1211,11 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            search, search_sections, home, playlists_for_you, album, album_more, artist, get_queue, play_tracks, play_radio, play_at,
+            search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, get_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
             set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autocache, set_autoload,
-            cache_info, cache_clear, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,
+            cache_info, cached_arts, cache_clear, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,
             likes_list, like_toggle, likes_clear, history_list, history_remove, history_clear,
             store_import, playlists_list, playlist_create, playlist_rename, playlist_delete,
             playlist_tracks, playlist_add, playlist_remove, lyrics, lyrics_get_custom, lyrics_save_custom,

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { getSettings, isTauri } from './api';
+import { getSettings, isTauri, setHideExplicit } from './api';
 
 export type Track = {
   id: string;
@@ -14,6 +14,7 @@ export type Track = {
   is_playlist?: boolean;
   is_video?: boolean;
   is_profile?: boolean;
+  explicit?: boolean;
   artist_id?: string | null;
 };
 export type RepeatMode = 'off' | 'all' | 'one';
@@ -47,6 +48,8 @@ const state: PlayerState = {
 };
 const bus = new EventTarget();
 
+if (isTauri) void setHideExplicit(localStorage.getItem('melissm.explicit') === '1').catch(() => {});
+
 export const current = (): Track | undefined => state.tracks[state.index];
 export const getVolume = () => state.volume;
 export const getQuality = () => state.quality;
@@ -60,6 +63,13 @@ export function subscribe(fn: (s: PlayerState) => void) {
 
 export function playQueue(tracks: Track[], index: number, src?: string, cont?: string | null) {
   if (!isTauri) return;
+  if (typeof localStorage !== 'undefined' && localStorage.getItem('melissm.explicit') === '1') {
+    const chosen = tracks[index];
+    tracks = tracks.filter((t) => !t.explicit);
+    if (!tracks.length) return;
+    const at = chosen ? tracks.findIndex((t) => t.id === chosen.id) : -1;
+    index = at >= 0 ? at : Math.min(index, tracks.length - 1);
+  }
   void invoke('play_tracks', { tracks, index, src: src ?? null, cont: cont ?? null });
 }
 

@@ -142,6 +142,23 @@ impl Cache {
         Some(p.to_string_lossy().into_owned())
     }
 
+    pub fn art_data(&self, id: &str) -> Option<String> {
+        use base64::Engine;
+        let bytes = crypto::open_file(&self.art_path(id))?;
+        let mime = if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+            "image/jpeg"
+        } else if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+            "image/png"
+        } else if bytes.starts_with(b"GIF8") {
+            "image/gif"
+        } else if bytes.len() > 12 && &bytes[8..12] == b"WEBP" {
+            "image/webp"
+        } else {
+            "image/jpeg"
+        };
+        Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+    }
+
     pub fn audio_plain(&self, id: &str) -> Option<String> {
         let bytes = crypto::open_file(&self.audio_path(id))?;
         let dir = play_dir();

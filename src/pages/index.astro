@@ -2,9 +2,14 @@
 import Layout from '../layouts/Layout.astro';
 ---
 <Layout title="Home">
-  <div id="greet-wrap" class="mb-10">
-    <h1 id="greeting" class="text-5xl font-semibold tracking-tight"></h1>
-    <p id="greet-sub" class="mt-2 text-on-surface-variant"></p>
+  <div id="greet-wrap" class="mb-10 flex items-start justify-between gap-6">
+    <div>
+      <h1 id="greeting" class="text-5xl font-semibold tracking-tight"></h1>
+      <p id="greet-sub" class="mt-2 text-on-surface-variant"></p>
+    </div>
+    <button id="profile-btn" class="press grid size-14 shrink-0 place-items-center rounded-full bg-surface-container-high shadow-lg shadow-black/20 transition-colors hover:bg-surface-container-highest" aria-label="Profile">
+      <span id="profile-initial" class="ms text-2xl text-on-surface-variant">person</span>
+    </button>
   </div>
   <div id="sections" class="space-y-10">
     <section id="recent-section" class="hidden">
@@ -22,6 +27,7 @@ import Layout from '../layouts/Layout.astro';
   import { home, playlistsForYou } from '../lib/api';
   import { getHistory, initLibrary, subscribe } from '../lib/library';
   import { renderCards } from '../lib/ui';
+  import { getProfile, onProfileChange, openProfileModal } from '../lib/profile';
   import { onPage } from '../lib/page';
   import type { Track } from '../lib/player';
 
@@ -32,6 +38,27 @@ import Layout from '../layouts/Layout.astro';
     if (!sectionsEl.isConnected) return;
     const greeting = document.getElementById('greeting')!;
     const greetSub = document.getElementById('greet-sub')!;
+    const paintGreeting = () => {
+      const h = new Date().getHours();
+      const base = h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
+      const name = getProfile().name.trim();
+      greeting.textContent = name ? (h < 5 ? `Still up ${name}?` : `${base} ${name}`) : h < 5 ? 'Still up?' : base;
+      greetSub.textContent = name ? `Here is what sounds good right now, ${name}.` : 'Here is what sounds good right now.';
+    };
+    const paintProfile = () => {
+      const el = document.getElementById('profile-initial');
+      if (!el) return;
+      const name = getProfile().name.trim();
+      el.textContent = name ? name[0]!.toUpperCase() : 'person';
+      el.classList.toggle('ms', !name);
+    };
+    paintGreeting();
+    paintProfile();
+    document.getElementById('profile-btn')?.addEventListener('click', openProfileModal);
+    const offProfile = onProfileChange(() => {
+      paintGreeting();
+      paintProfile();
+    });
     let recSig = '';
     const sub = subscribe(() => {
       const sec = document.getElementById('recent-section');
@@ -48,13 +75,10 @@ import Layout from '../layouts/Layout.astro';
       recSig = sig;
       renderCards(row, recents, { row: true });
     });
-    document.addEventListener('astro:before-swap', () => sub(), { once: true });
-    if (!greeting.dataset.done) {
-      const h = new Date().getHours();
-      greeting.textContent = h < 5 ? 'Still up?' : h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
-      greetSub.textContent = 'Here is what sounds good right now.';
-      greeting.dataset.done = '1';
-    }
+    document.addEventListener('astro:before-swap', () => {
+      sub();
+      offProfile();
+    }, { once: true });
 
     const recents = getHistory();
     if (recents.length) {
@@ -85,6 +109,21 @@ import Layout from '../layouts/Layout.astro';
         sec.querySelector('h2')!.textContent = `Playlists for you`;
         sectionsEl.insertBefore(sec, document.getElementById('skeleton'));
         renderCards(sec.querySelector<HTMLElement>('.h-row')!, cards, { row: true });
+      }
+    }
+
+    const profile = getProfile();
+    if (profile.genres.length) {
+      const genre = profile.genres[0]!;
+      const lists = await playlistsForYou(genre).catch(() => [] as Track[]);
+      if (!sectionsEl.isConnected) return;
+      if (lists.length) {
+        const sec = document.createElement('section');
+        sec.className = 'section-in';
+        sec.innerHTML = `<h2 class="mb-4 text-2xl font-medium"></h2><div class="h-row"></div>`;
+        sec.querySelector('h2')!.textContent = `Because you like ${genre}`;
+        sectionsEl.insertBefore(sec, document.getElementById('skeleton'));
+        renderCards(sec.querySelector<HTMLElement>('.h-row')!, lists, { row: true });
       }
     }
 

@@ -6,6 +6,7 @@ import Layout from '../layouts/Layout.astro';
     <span class="ms text-on-surface-variant">search</span>
     <input id="q" type="text" autocomplete="off" spellcheck="false" placeholder="Songs, artists, albums" class="h-full flex-1 bg-transparent text-lg outline-none placeholder:text-on-surface-variant" />
   </label>
+  <div id="suggest-panel" class="mb-6 hidden overflow-hidden rounded-3xl bg-surface-container-high"></div>
   <div id="chips" class="mb-8 flex gap-2 overflow-x-auto pb-1">
     <button class="chip on" data-filter="all" aria-pressed="true">All</button>
     <button class="chip" data-filter="songs" aria-pressed="false">Songs</button>
@@ -20,20 +21,59 @@ import Layout from '../layouts/Layout.astro';
   <p id="search-status" class="mt-4 text-on-surface-variant"></p>
 </Layout>
 <script>
-  import { searchSections } from '../lib/api';
+  import { searchSections, suggestions } from '../lib/api';
+  import { getHistory, initLibrary, subscribe } from '../lib/library';
   import type { SearchSection } from '../lib/types';
-  import { esc, renderCards, renderTracks } from '../lib/ui';
+  import { esc, renderCards, renderTracks, visibleTracks } from '../lib/ui';
   import { onPage } from '../lib/page';
 
-  onPage('/search', () => {
+  onPage('/search', async () => {
     const input = document.getElementById('q') as HTMLInputElement | null;
     if (!input) return;
     const chips = document.getElementById('chips')!;
+    const panel = document.getElementById('suggest-panel')!;
     const results = document.getElementById('results')!;
     const status = document.getElementById('search-status')!;
     let filter = 'all';
     let timer: number;
+    let sugTimer: number;
     let seq = 0;
+    let sugSeq = 0;
+    let recSig = '';
+
+    const hidePanel = () => {
+      panel.classList.add('hidden');
+      panel.innerHTML = '';
+    };
+
+    const paintRecent = () => {
+      if (input.value.trim()) return;
+      const recents = getHistory().slice(0, 8);
+      const sig = recents.map((t) => t.id).join('|');
+      if (sig === recSig && !panel.classList.contains('hidden')) return;
+      recSig = sig;
+      if (!recents.length) {
+        hidePanel();
+        return;
+      }
+      panel.classList.remove('hidden');
+      panel.innerHTML = `<p class="px-5 pb-2 pt-4 text-sm font-medium text-on-surface-variant">Recent</p><div id="recent-list" class="px-2 pb-2"></div>`;
+      renderTracks(panel.querySelector<HTMLElement>('#recent-list')!, recents, { radio: true });
+    };
+
+    const paintSuggestions = (list: string[]) => {
+      if (!list.length) {
+        hidePanel();
+        return;
+      }
+      panel.classList.remove('hidden');
+      panel.innerHTML = `<p class="px-5 pb-2 pt-4 text-sm font-medium text-on-surface-variant">Suggestions</p><div class="pb-2">${list
+        .map(
+          (s) =>
+            `<button data-sug="${esc(s)}" class="flex w-full items-center gap-3 px-5 py-3 text-left transition-colors hover:bg-surface-container-highest"><span class="ms text-on-surface-variant">search</span><span class="min-w-0 flex-1 truncate">${esc(s)}</span><span class="ms text-on-surface-variant opacity-60">north_west</span></button>`,
+        )
+        .join('')}</div>`;
+    };
 
     const draw = (sections: SearchSection[]) => {
       results.innerHTML = '';
@@ -42,11 +82,11 @@ import Layout from '../layouts/Layout.astro';
         const sec = document.createElement('section');
         sec.className = 'section-in';
         const cards = section.kind !== 'songs' && section.kind !== 'videos';
-        sec.innerHTML = `<h2 class="mb-3 text-2xl font-medium">${esc(section.title)}</h2><div class="${cards ? 'h-row' : 'space-y-1'}"></div>`;
+        sec.innerHTML = `<h2 class="mb-3 text-2xl font-medium">${esc(section.title)}</h2><div class="${cards ? 'grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 2xl:grid-cols-5' : 'space-y-1'}"></div>`;
         results.appendChild(sec);
         const box = sec.querySelector<HTMLElement>('div')!;
-        if (cards) renderCards(box, section.tracks, { row: true, round: section.kind === 'profiles' });
-        else renderTracks(box, section.tracks);
+        if (cards) renderCards(box, section.tracks, { round: section.kind === 'profiles' });
+        else renderTracks(box, section.tracks, { radio: true });
       }
     };
 
@@ -57,6 +97,7 @@ import Layout from '../layouts/Layout.astro';
         clearTimeout(timer);
         results.innerHTML = '';
         status.textContent = '';
+        paintRecent();
         return;
       }
       const id = ++seq;
@@ -65,13 +106,20 @@ import Layout from '../layouts/Layout.astro';
       try {
         const sections = await searchSections(q, filter);
         if (id !== seq || !results.isConnected) return;
-        const count = sections.reduce((n, s) => n + s.tracks.length, 0);
+        const count = sections.reduce((n, s) => n + visibleTracks(s.tracks).length, 0);
         status.textContent = count ? '' : `No results for “${q}”. Try a different search.`;
         draw(sections);
       } catch (e) {
         if (id !== seq) return;
         status.textContent = `Search failed: ${e}`;
       }
+    };
+
+    const loadSuggestions = async (q: string) => {
+      const id = ++sugSeq;
+      const list = await suggestions(q).catch(() => [] as string[]);
+      if (id !== sugSeq || input.value.trim() !== q) return;
+      paintSuggestions(list);
     };
 
     chips.addEventListener('click', (e) => {
@@ -84,18 +132,49 @@ import Layout from '../layouts/Layout.astro';
         b.setAttribute('aria-pressed', String(on));
       });
       clearTimeout(timer);
+      hidePanel();
       void run();
     });
 
     input.addEventListener('input', () => {
       clearTimeout(timer);
-      timer = window.setTimeout(run, 300);
+      clearTimeout(sugTimer);
+      const q = input.value.trim();
+      if (!q) {
+        sugSeq++;
+        hidePanel();
+        timer = window.setTimeout(run, 0);
+        return;
+      }
+      hidePanel();
+      sugTimer = window.setTimeout(() => void loadSuggestions(q), 120);
+      timer = window.setTimeout(run, 350);
     });
     input.addEventListener('keydown', (e) => {
       if (e.key !== 'Enter') return;
       clearTimeout(timer);
+      clearTimeout(sugTimer);
+      sugSeq++;
+      hidePanel();
       void run();
     });
+    panel.addEventListener('click', (e) => {
+      const b = (e.target as HTMLElement).closest<HTMLElement>('[data-sug]');
+      if (!b) return;
+      input.value = b.dataset.sug!;
+      clearTimeout(timer);
+      clearTimeout(sugTimer);
+      sugSeq++;
+      hidePanel();
+      void run();
+      input.focus();
+    });
+
+    await initLibrary().catch(() => {});
+    if (!input.isConnected) return;
+    const off = subscribe(paintRecent);
+    document.addEventListener('astro:before-swap', off, { once: true });
+    paintRecent();
     if (document.hasFocus()) input.focus();
   });
 </script>

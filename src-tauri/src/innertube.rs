@@ -42,6 +42,8 @@ pub struct Track {
     #[serde(default)]
     pub is_profile: bool,
     #[serde(default)]
+    pub explicit: bool,
+    #[serde(default)]
     pub artist_id: Option<String>,
 }
 
@@ -309,6 +311,16 @@ fn is_song_video(vtype: &str) -> bool {
     )
 }
 
+fn is_explicit(v: &Value) -> bool {
+    v.get("badges").and_then(Value::as_array).is_some_and(|badges| {
+        badges.iter().any(|b| {
+            b.pointer("/musicInlineBadgeRenderer/icon/iconType")
+                .and_then(Value::as_str)
+                == Some("MUSIC_EXPLICIT_BADGE")
+        })
+    })
+}
+
 fn without_kind(groups: &[String]) -> &[String] {
     if matches!(groups.first().map(String::as_str), Some("Song" | "Video")) {
         &groups[1..]
@@ -338,6 +350,7 @@ fn parse_list_item(r: &Value) -> Option<Track> {
         is_playlist: false,
         is_video,
         is_profile: false,
+        explicit: is_explicit(r),
         artist_id: row_artist_id(r),
     })
 }
@@ -379,6 +392,7 @@ pub fn parse_two_row(r: &Value) -> Option<Track> {
             is_playlist,
             is_video: false,
             is_profile: false,
+            explicit: is_explicit(r),
             artist_id,
         });
     }
@@ -402,6 +416,7 @@ pub fn parse_two_row(r: &Value) -> Option<Track> {
         is_playlist: false,
         is_video: vtype != "MUSIC_VIDEO_TYPE_ATV",
         is_profile: false,
+        explicit: is_explicit(r),
         artist_id,
     })
 }
@@ -523,6 +538,7 @@ fn parse_search_row(r: &Value) -> Option<(RowKind, Track)> {
             is_playlist,
             is_video,
             is_profile,
+            explicit: is_explicit(r),
             artist_id,
         },
     ))
@@ -597,6 +613,26 @@ impl Yt {
         let mut items = vec![];
         collect(&v, "musicResponsiveListItemRenderer", &mut items);
         Ok(dedupe(items.into_iter().filter_map(parse_list_item).collect()))
+    }
+
+    pub async fn suggestions(&self, input: &str) -> Result<Vec<String>, String> {
+        let body = json!({ "context": web_context(), "input": input });
+        let v = self.post("music/get_search_suggestions", body, WEB_UA, true).await?;
+        let mut items = vec![];
+        collect(&v, "searchSuggestionRenderer", &mut items);
+        let mut seen = std::collections::HashSet::new();
+        Ok(items
+            .into_iter()
+            .filter_map(|r| {
+                r.pointer("/suggestion/runs").and_then(Value::as_array).map(|runs| {
+                    runs.iter()
+                        .filter_map(|run| run.get("text").and_then(Value::as_str))
+                        .collect::<String>()
+                })
+            })
+            .filter(|s| !s.trim().is_empty() && seen.insert(s.clone()))
+            .take(10)
+            .collect())
     }
 
     pub async fn search_sections(&self, query: &str, filter: &str) -> Result<Vec<SearchSection>, String> {
@@ -914,6 +950,7 @@ fn parse_radio_item(r: &Value) -> Option<Track> {
         is_playlist: false,
         is_video: false,
         is_profile: false,
+        explicit: is_explicit(r),
         artist_id: None,
     })
 }

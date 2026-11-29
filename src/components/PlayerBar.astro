@@ -135,7 +135,7 @@
   import { current, cycleRepeat, next, onError, previous, playAt, removeFromQueue, moveInQueue, clearUpcoming, seek, setVolume, subscribe, toggle, toggleShuffle, type PlayerState } from '../lib/player';
   import { isLiked, refreshHistory, toggleLike } from '../lib/library';
   import { getSettings, isTauri, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom } from '../lib/api';
-  import { artUrl, esc, fmt } from '../lib/ui';
+  import { artUrl, cachedArt, esc, fmt, hydrateArt } from '../lib/ui';
   import { navigate } from 'astro:transitions/client';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -273,13 +273,14 @@
           const fresh = prevQueueIds.size > 0 && !prevQueueIds.has(t.id);
           const delay = fresh ? ` style="animation-delay:${born++ * 35}ms"` : '';
           return `<div class="qrow${fresh ? ' qrow-in' : ''}" draggable="true" data-i="${i}" data-id="${t.id}"${delay}>
-            ${t.thumbnail ? `<img src="${esc(artUrl(t.thumbnail, 40))}" alt="" loading="lazy" decoding="async" data-art="${esc(t.thumbnail)}" data-artcss="40" class="size-10 shrink-0 rounded-xl object-cover" />` : '<div class="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-container-highest"><span class="ms text-on-surface-variant opacity-60">music_note</span></div>'}
-            <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">${esc(t.title)}</div><div class="truncate text-xs opacity-70">${esc(t.artist)}</div></div>
+            ${t.thumbnail ? `<img src="${esc(artUrl(t.thumbnail, 40))}" alt="" loading="lazy" decoding="async" data-art="${esc(t.thumbnail)}" data-art-id="${esc(t.id)}" data-artcss="40" class="size-10 shrink-0 rounded-xl object-cover" />` : '<div class="grid size-10 shrink-0 place-items-center rounded-xl bg-surface-container-highest"><span class="ms text-on-surface-variant opacity-60">music_note</span></div>'}
+            <div class="min-w-0 flex-1"><div class="flex min-w-0 items-center gap-2"><div class="truncate text-sm font-medium">${esc(t.title)}</div>${t.explicit ? '<span class="explicit">E</span>' : ''}</div><div class="truncate text-xs opacity-70">${esc(t.artist)}</div></div>
             <button data-qrm class="press grid size-8 shrink-0 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Remove"><span class="ms text-on-surface-variant">close</span></button>
           </div>`;
         })
         .join('');
       prevQueueIds = new Set(s.tracks.map((t) => t.id));
+      void hydrateArt(qList, s.tracks);
     }
     if (qIndex === s.index) return;
     qIndex = s.index;
@@ -691,6 +692,19 @@
         lbg.style.opacity = t.thumbnail ? '1' : '0';
         bg.style.opacity = t.thumbnail ? '1' : '0';
         setArt(big);
+        void cachedArt(t.id).then((local) => {
+          if (!local || lastTrackId !== t.id) return;
+          art.src = local;
+          art.style.display = '';
+          artFallback.style.display = 'none';
+          const bgImg = $<HTMLImageElement>('fp-bg');
+          const lbgImg = $<HTMLImageElement>('lf-bg');
+          bgImg.src = local;
+          lbgImg.src = local;
+          bgImg.style.opacity = '1';
+          lbgImg.style.opacity = '1';
+          setArt(local);
+        });
       }
       const liked = isLiked(t.id);
       const likeKey = `${t.id}:${liked}`;

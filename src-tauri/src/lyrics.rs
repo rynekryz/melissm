@@ -232,17 +232,17 @@ pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: 
             store.save_cached_lyrics(id, &json);
         }
     };
-    if let Some(raw) = store.cached_lyrics(id) {
-        if let Ok(l) = serde_json::from_str::<Lyrics>(&raw) {
-            let allowed = match l.provider.as_str() {
-                "NetEase" => enabled("lyr_netease"),
-                "LrcLib" => enabled("lyr_lrclib"),
-                _ => true,
-            };
-            if allowed && (l.synced.is_some() || l.plain.is_some()) {
-                return l;
-            }
-        }
+    let usable = |raw: &str| -> Option<Lyrics> {
+        let l = serde_json::from_str::<Lyrics>(raw).ok()?;
+        let allowed = match l.provider.as_str() {
+            "NetEase" => enabled("lyr_netease"),
+            "LrcLib" => enabled("lyr_lrclib"),
+            _ => true,
+        };
+        (allowed && (l.synced.is_some() || l.plain.is_some())).then_some(l)
+    };
+    if let Some(l) = store.cached_lyrics_any(id).and_then(|raw| usable(&raw)) {
+        return l;
     }
     let mut result = Lyrics::default();
     if enabled("lyr_lrclib") {
@@ -262,6 +262,7 @@ pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: 
     }
     if result.synced.is_some() || result.plain.is_some() {
         remember(&result);
+        return result;
     }
     result
 }

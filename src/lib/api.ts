@@ -10,6 +10,8 @@ export type ThemeSource = { wallpaper: null } | { artwork: null } | { color: str
 
 export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 export const search = (query: string) => invoke<Track[]>('search', { query });
+export const suggestions = (input: string) => invoke<string[]>('suggestions', { input });
+export const setHideExplicit = (enabled: boolean) => invoke('set_hide_explicit', { enabled });
 export const searchSections = (query: string, filter: string) =>
   invoke<SearchSection[]>('search_sections', { query, filter });
 export const playlistsForYou = (query: string) => invoke<Track[]>('playlists_for_you', { query });
@@ -35,6 +37,7 @@ export const setEq = (band: number, gain: number) => invoke('set_eq', { band, ga
 export const setCrossfade = (seconds: number) => invoke('set_crossfade', { seconds });
 export const getSettings = () => invoke<Record<string, string>>('get_settings');
 export const cacheInfo = () => invoke<number>('cache_info');
+export const cachedArts = (ids: string[]) => invoke<[string, string][]>('cached_arts', { ids });
 export const cacheClear = () => invoke<number>('cache_clear');
 export const setAutocache = (enabled: boolean) => invoke('set_autocache', { enabled });
 export const likesList = () => invoke<Track[]>('likes_list');
