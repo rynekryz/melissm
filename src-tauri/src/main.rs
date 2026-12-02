@@ -17,7 +17,8 @@ use lyrics::Lyrics;
 use queue::{QueueState, Repeat, Snapshot};
 use serde::Serialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
+    fs,
     sync::atomic::{AtomicU64, Ordering},
     sync::Mutex,
 };
@@ -174,7 +175,37 @@ async fn resolve_url(state: &AppState, id: &str, quality: &str) -> Result<(Strin
     Ok((url, dur, ua.to_string()))
 }
 
-fn cache_track(http: reqwest::Client, cache: Cache, store: std::sync::Arc<Store>, track: Track, url: String) {
+async fn cache_art(yt: &Yt, cache: &Cache, track: &Track) {
+    if track.thumbnail.is_empty() || cache.has_art(&track.id) {
+        return;
+    }
+    let Ok(r) = yt.http.get(&track.thumbnail).send().await else {
+        return;
+    };
+    if !r.status().is_success() {
+        return;
+    }
+    if let Ok(bytes) = r.bytes().await {
+        let _ = cache.store_art(&track.id, &bytes);
+    }
+}
+
+fn cache_evictions(app: &AppHandle, cache: &Cache, store: &Store, evicted: Vec<String>) {
+    for id in evicted {
+        cache.remove(&id);
+        store.cache_remove(&id);
+        let _ = app.emit("cache-changed", (id, false));
+    }
+}
+
+fn cache_track(
+    app: AppHandle,
+    http: reqwest::Client,
+    cache: Cache,
+    store: std::sync::Arc<Store>,
+    track: Track,
+    url: String,
+) {
     if url.starts_with("file:") {
         return;
     }
@@ -182,8 +213,11 @@ fn cache_track(http: reqwest::Client, cache: Cache, store: std::sync::Arc<Store>
         if let Ok(r) = http.get(&url).send().await {
             if r.status().is_success() {
                 if let Ok(bytes) = r.bytes().await {
-                    if cache.store_audio(&track.id, &bytes).is_ok() {
+                    if let Ok(evicted) = cache.store_audio(&track.id, &bytes) {
+                        cache_evictions(&app, &cache, &store, evicted);
+                        store.cache_add(&track);
                         let _ = lyrics::fetch(&store, &http, &track.id, &track.title, &track.artist, &track.album, track.duration).await;
+                        let _ = app.emit("cache-changed", (track.id.clone(), true));
                     }
                 }
             }
@@ -236,11 +270,12 @@ async fn start_index(app: AppHandle, i: usize, push_history: bool) {
     let duration = if dur > 0.0 { dur } else { t.duration };
     state.player.send(Cmd::Load { url: url.clone(), duration, ua: ua.clone() });
     if url.starts_with("file:") {
+        state.store.cache_add(&t);
         state.cache.drop_plain(Some(&t.id));
     } else if matches!(state.store.setting("autocache").as_deref(), Some("1") | None)
         && !state.cache.has_audio(&t.id)
     {
-        cache_track(state.yt.http.clone(), state.cache.clone(), state.store.clone(), t.clone(), url.clone());
+        cache_track(app.clone(), state.yt.http.clone(), state.cache.clone(), state.store.clone(), t.clone(), url.clone());
     }
     {
         let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -826,6 +861,279 @@ fn cache_info(state: State<'_, AppState>) -> u64 {
 }
 
 #[tauri::command]
+fn cached_ids(state: State<'_, AppState>) -> Vec<String> {
+    let mut out = Vec::new();
+    for id in state.store.cached_ids() {
+        if state.cache.has_audio(&id) {
+            out.push(id);
+        } else {
+            state.store.cache_remove(&id);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn cached_tracks(state: State<'_, AppState>) -> Vec<Track> {
+    let mut out = Vec::new();
+    for track in state.store.cached_tracks() {
+        if state.cache.has_audio(&track.id) {
+            out.push(track);
+        } else {
+            state.store.cache_remove(&track.id);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+async fn cache_song(app: AppHandle, state: State<'_, AppState>, track: Track) -> Result<(), String> {
+    if state.cache.has_audio(&track.id) {
+        state.store.cache_add(&track);
+        return Ok(());
+    }
+    let quality = state.quality.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (url, _dur, _ua) = resolve_url(&state, &track.id, &quality).await?;
+    if url.starts_with("file:") {
+        state.store.cache_add(&track);
+        return Ok(());
+    }
+    let r = state.yt.http.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !r.status().is_success() {
+        return Err(format!("cache failed with {}", r.status()));
+    }
+    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
+    let evicted = state.cache.store_audio(&track.id, &bytes)?;
+    cache_evictions(&app, &state.cache, &state.store, evicted);
+    cache_art(&state.yt, &state.cache, &track).await;
+    let _ = lyrics::fetch(&state.store, &state.yt.http, &track.id, &track.title, &track.artist, &track.album, track.duration).await;
+    state.store.cache_add(&track);
+    let _ = app.emit("cache-changed", (track.id, true));
+    Ok(())
+}
+
+#[tauri::command]
+fn uncache_song(app: AppHandle, state: State<'_, AppState>, id: String) -> u64 {
+    state.cache.remove(&id);
+    state.store.cache_remove(&id);
+    let _ = app.emit("cache-changed", (id, false));
+    state.cache.size()
+}
+
+#[tauri::command]
+async fn network_ok(state: State<'_, AppState>) -> Result<bool, String> {
+    let req = state.yt.http.get("https://www.youtube.com/generate_204").send();
+    Ok(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(3), req).await,
+        Ok(Ok(r)) if r.status().is_success()
+    ))
+}
+
+#[tauri::command]
+fn backup_export(state: State<'_, AppState>, local: serde_json::Value) -> Result<String, String> {
+    let data = store::BackupData {
+        settings: state.store.backup_settings(),
+        likes: state.store.likes(),
+        history: state.store.history(),
+        playlists: state.store.backup_playlists(),
+        lyrics: state.store.backup_lyrics(),
+        local,
+    };
+    let backup = store::Backup {
+        app: "melissm".into(),
+        version: 1,
+        created_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as i64,
+        data,
+    };
+    serde_json::to_string(&backup).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn backup_write(path: String, data: String) -> Result<(), String> {
+    fs::write(path, data).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn backup_restore(state: State<'_, AppState>, path: String) -> Result<serde_json::Value, String> {
+    let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+    if meta.len() > 50 * 1024 * 1024 {
+        return Err("Backup file is too large".into());
+    }
+    let txt = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let backup: store::Backup = serde_json::from_str(&txt).map_err(|_| "Invalid backup file".to_string())?;
+    if backup.app != "melissm" || backup.version != 1 {
+        return Err("Unsupported backup file".into());
+    }
+    state.store.restore(&backup.data);
+    Ok(backup.data.local)
+}
+
+#[derive(Serialize)]
+struct StorageStats {
+    audio: u64,
+    art: u64,
+    audio_count: usize,
+    art_count: usize,
+    limit: u64,
+}
+
+#[derive(Serialize)]
+struct OptimizeResult {
+    removed: usize,
+    freed: u64,
+    stats: StorageStats,
+}
+
+fn stats_of(cache: &Cache) -> StorageStats {
+    StorageStats {
+        audio: cache.audio_size(),
+        art: cache.art_size(),
+        audio_count: cache.audio_count(),
+        art_count: cache.art_count(),
+        limit: cache::MAX_AUDIO_CACHE,
+    }
+}
+
+fn current_track_id(state: &AppState) -> Option<String> {
+    let q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+    q.tracks.get(q.index.max(0) as usize).map(|t| t.id.clone())
+}
+
+fn prune_cache(
+    app: &AppHandle,
+    store: &Store,
+    cache: &Cache,
+    days: Option<u64>,
+    latest: usize,
+    current: Option<String>,
+) -> (usize, u64) {
+    let items = store.cached_entries();
+    let plays = store.play_counts();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let cutoff = days.map(|d| now - d as i64 * 86_400_000);
+    let mut keep = HashSet::new();
+    for (i, (track, cached_at)) in items.iter().enumerate() {
+        let recent = i < latest;
+        let fresh = cutoff.is_some_and(|c| *cached_at >= c);
+        let loved = plays.get(&track.id).copied().unwrap_or(0) >= 2;
+        let playing = current.as_deref() == Some(track.id.as_str());
+        if recent || fresh || loved || playing {
+            keep.insert(track.id.clone());
+        }
+    }
+    let mut removed = 0;
+    let mut freed = 0;
+    for (track, _) in items {
+        if keep.contains(&track.id) {
+            continue;
+        }
+        freed += cache.remove(&track.id);
+        store.cache_remove(&track.id);
+        let _ = app.emit("cache-changed", (track.id, false));
+        removed += 1;
+    }
+    (removed, freed)
+}
+
+fn maybe_auto_clean(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    if state.store.setting("auto_clean").as_deref() != Some("1") {
+        return;
+    }
+    let days = state
+        .store
+        .setting("auto_clean_days")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(30)
+        .clamp(1, 365);
+    let last = state
+        .store
+        .setting("auto_clean_last")
+        .and_then(|v| v.parse::<i64>().ok())
+        .unwrap_or(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    if last > 0 && now - last < days as i64 * 86_400 {
+        return;
+    }
+    let current = current_track_id(&state);
+    let (removed, _) = prune_cache(app, &state.store, &state.cache, Some(days), 25, current);
+    state.store.set_setting("auto_clean_last", &now.to_string());
+    if removed > 0 {
+        let _ = app.emit("storage-changed", ());
+    }
+}
+
+#[tauri::command]
+fn storage_stats(state: State<'_, AppState>) -> StorageStats {
+    stats_of(&state.cache)
+}
+
+#[tauri::command]
+fn storage_clear_audio(app: AppHandle, state: State<'_, AppState>) -> StorageStats {
+    state.cache.clear_audio();
+    state.store.cache_clear();
+    let _ = app.emit("cache-cleared", ());
+    let _ = app.emit("storage-changed", ());
+    stats_of(&state.cache)
+}
+
+#[tauri::command]
+fn storage_clear_art(app: AppHandle, state: State<'_, AppState>) -> StorageStats {
+    state.cache.clear_art();
+    let _ = app.emit("storage-changed", ());
+    stats_of(&state.cache)
+}
+
+#[tauri::command]
+fn storage_optimize(app: AppHandle, state: State<'_, AppState>) -> OptimizeResult {
+    let current = current_track_id(&state);
+    let (removed, freed) = prune_cache(&app, &state.store, &state.cache, None, 50, current);
+    let _ = app.emit("storage-changed", ());
+    OptimizeResult { removed, freed, stats: stats_of(&state.cache) }
+}
+
+#[tauri::command]
+fn set_auto_clean(state: State<'_, AppState>, enabled: bool, days: u64) {
+    let days = days.clamp(1, 365);
+    state.store.set_setting("auto_clean", if enabled { "1" } else { "0" });
+    state.store.set_setting("auto_clean_days", &days.to_string());
+    if enabled && state.store.setting("auto_clean_last").is_none() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        state.store.set_setting("auto_clean_last", &now.to_string());
+    }
+}
+
+#[tauri::command]
+fn set_visualizer(state: State<'_, AppState>, enabled: bool) {
+    state.store.set_setting("visualizer", if enabled { "1" } else { "0" });
+}
+
+#[tauri::command]
+fn set_smooth(state: State<'_, AppState>, enabled: bool) {
+    state.store.set_setting("smooth", if enabled { "1" } else { "0" });
+    state.player.send(Cmd::Smooth(enabled));
+}
+
+#[tauri::command]
+fn set_visualizer_active(state: State<'_, AppState>, active: bool) {
+    state.player.set_spectrum_active(active);
+}
+
+#[tauri::command]
 fn cached_arts(state: State<'_, AppState>, ids: Vec<String>) -> Vec<(String, String)> {
     ids.into_iter()
         .filter_map(|id| state.cache.art_data(&id).map(|data| (id, data)))
@@ -833,8 +1141,11 @@ fn cached_arts(state: State<'_, AppState>, ids: Vec<String>) -> Vec<(String, Str
 }
 
 #[tauri::command]
-fn cache_clear(state: State<'_, AppState>) -> u64 {
-    state.cache.clear()
+fn cache_clear(app: AppHandle, state: State<'_, AppState>) -> u64 {
+    let size = state.cache.clear();
+    state.store.cache_clear();
+    let _ = app.emit("cache-cleared", ());
+    size
 }
 
 #[tauri::command]
@@ -1099,6 +1410,7 @@ fn read_settings(store: &Store) -> Initial {
         speed: f("speed", 1.0),
         pitch: f("pitch", 1.0),
         eq: arr,
+        smooth: store.setting("smooth").as_deref() == Some("1"),
     }
 }
 
@@ -1108,6 +1420,7 @@ fn main() {
     store.clone().spawn_saver();
     let opts: SharedOpts = std::sync::Arc::new(std::sync::Mutex::new(ThemeOpts::default()));
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.show();
@@ -1123,6 +1436,8 @@ fn main() {
                 let _ = w.set_icon(icon.clone());
             }
             let initial = read_settings(&store);
+            let cache = Cache::new();
+            store.cache_reconcile(&cache.audio_ids());
             let player = Player::new(handle.clone(), initial);
             let cb_app = handle.clone();
             {
@@ -1177,7 +1492,7 @@ fn main() {
                 yt: Yt::new(),
                 player,
                 store: store.clone(),
-                cache: Cache::new(),
+                cache,
                 info: Mutex::new(PlayerInfo {
                     playing: false,
                     shuffle,
@@ -1196,6 +1511,14 @@ fn main() {
             theming::watch(handle.clone(), opts.clone());
             #[cfg(target_os = "linux")]
             mpris::start(handle.clone());
+            let clean_app = handle.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(20));
+                loop {
+                    maybe_auto_clean(&clean_app);
+                    std::thread::sleep(std::time::Duration::from_secs(1800));
+                }
+            });
 
             let info = app.state::<AppState>().info.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let menu = tray_menu(&handle, &info)?;
@@ -1237,7 +1560,10 @@ fn main() {
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
             set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autocache, set_autoload,
-            cache_info, cached_arts, cache_clear, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,
+            cache_info, cached_ids, cached_tracks, cache_song, uncache_song, cached_arts, cache_clear, network_ok,
+            storage_stats, storage_clear_audio, storage_clear_art, storage_optimize, set_auto_clean,
+            set_visualizer, set_smooth, set_visualizer_active,
+            backup_export, backup_write, backup_restore, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,
             likes_list, like_toggle, likes_clear, history_list, history_remove, history_clear,
             store_import, playlists_list, playlist_create, playlist_rename, playlist_delete,
             playlist_tracks, playlist_add, playlist_remove, lyrics, lyrics_get_custom, lyrics_save_custom,

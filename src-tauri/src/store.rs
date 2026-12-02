@@ -1,6 +1,7 @@
 use crate::crypto;
 use crate::innertube::Track;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -25,6 +26,39 @@ pub struct PlaylistMeta {
     pub id: i64,
     pub name: String,
     pub count: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct BackupPlaylist {
+    pub id: i64,
+    pub name: String,
+    pub created_at: i64,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct BackupLyric {
+    pub id: String,
+    pub text: String,
+    pub updated_at: i64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct BackupData {
+    pub settings: BTreeMap<String, String>,
+    pub likes: Vec<Track>,
+    pub history: Vec<Track>,
+    pub playlists: Vec<BackupPlaylist>,
+    pub lyrics: Vec<BackupLyric>,
+    pub local: serde_json::Value,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+pub struct Backup {
+    pub app: String,
+    pub version: u32,
+    pub created_at: i64,
+    pub data: BackupData,
 }
 
 fn tcols() -> &'static str {
@@ -82,20 +116,25 @@ impl Store {
                 album TEXT, duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0);
             CREATE TABLE IF NOT EXISTS history(
                 played_at INTEGER PRIMARY KEY, id TEXT, title TEXT, artist TEXT, album TEXT,
-                duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0);
+                duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0,
+                plays INTEGER DEFAULT 1);
             CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, created_at INTEGER);
             CREATE TABLE IF NOT EXISTS playlist_tracks(
                 pid INTEGER, pos INTEGER, id TEXT, title TEXT, artist TEXT, album TEXT,
                 duration REAL, thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0, PRIMARY KEY(pid,pos));
             CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
             CREATE TABLE IF NOT EXISTS lyrics(id TEXT PRIMARY KEY, text TEXT NOT NULL, updated_at INTEGER);
-            CREATE TABLE IF NOT EXISTS lyrics_cache(id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER);",
+            CREATE TABLE IF NOT EXISTS lyrics_cache(id TEXT PRIMARY KEY, json TEXT NOT NULL, updated_at INTEGER);
+            CREATE TABLE IF NOT EXISTS cached_tracks(
+                id TEXT PRIMARY KEY, title TEXT, artist TEXT, album TEXT, duration REAL,
+                thumbnail TEXT, artist_id TEXT, is_album INTEGER, is_explicit INTEGER DEFAULT 0, cached_at INTEGER NOT NULL);",
         ) {
             crate::log::line(&format!("store schema failed: {e}"));
         }
         for table in ["likes", "history", "playlist_tracks"] {
             let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN is_explicit INTEGER DEFAULT 0"), []);
         }
+        let _ = conn.execute("ALTER TABLE history ADD COLUMN plays INTEGER DEFAULT 1", []);
         let _ = conn.execute("DELETE FROM settings WHERE key IN ('fusion', 'fusion_ui')", []);
         Self { conn: Mutex::new(conn), dirty: AtomicBool::new(false), last_ts: AtomicI64::new(0), work }
     }
@@ -208,13 +247,20 @@ impl Store {
             ts = now.max(prev + 1);
         }
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let plays: i64 = conn
+            .query_row("SELECT plays FROM history WHERE id = ?", params![t.id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+            + 1;
         let _ = conn.execute("DELETE FROM history WHERE id = ?", params![t.id]);
         let _ = conn.execute(
-            "INSERT OR REPLACE INTO history(played_at, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO history(played_at, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit, plays)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 ts,
-                t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64
+                t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64, plays
             ],
         );
         let _ = conn.execute(
@@ -404,6 +450,180 @@ impl Store {
     pub fn delete_custom_lyrics(&self, id: &str) {
         let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM lyrics WHERE id = ?", params![id]);
         self.touch();
+    }
+
+    pub fn cache_add(&self, t: &Track) {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+        let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute(
+            "INSERT INTO cached_tracks(id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit, cached_at)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET title = excluded.title, artist = excluded.artist, album = excluded.album,
+             duration = excluded.duration, thumbnail = excluded.thumbnail, artist_id = excluded.artist_id,
+             is_album = excluded.is_album, is_explicit = excluded.is_explicit, cached_at = excluded.cached_at",
+            params![t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64, now],
+        );
+        self.touch();
+    }
+
+    pub fn cache_remove(&self, id: &str) {
+        let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM cached_tracks WHERE id = ?", params![id]);
+        self.touch();
+    }
+
+    pub fn cache_clear(&self) {
+        let _ = self.conn.lock().unwrap_or_else(|e| e.into_inner()).execute("DELETE FROM cached_tracks", []);
+        self.touch();
+    }
+
+    pub fn cached_ids(&self) -> Vec<String> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare("SELECT id FROM cached_tracks ORDER BY cached_at DESC")
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn cached_tracks(&self) -> Vec<Track> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare(&format!("SELECT {} FROM cached_tracks ORDER BY cached_at DESC", tcols()))
+            .and_then(|mut s| s.query_map([], row_track)?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn cached_entries(&self) -> Vec<(Track, i64)> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare(&format!("SELECT {}, cached_at FROM cached_tracks ORDER BY cached_at DESC", tcols()))
+            .and_then(|mut s| {
+                s.query_map([], |r| Ok((row_track(r)?, r.get::<_, i64>(9)?)))?
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn play_counts(&self) -> HashMap<String, i64> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare("SELECT id, plays FROM history")
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn cache_reconcile(&self, valid: &HashSet<String>) {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let rows: Vec<String> = conn
+            .prepare("SELECT id FROM cached_tracks")
+            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
+            .unwrap_or_default();
+        for id in rows {
+            if !valid.contains(&id) {
+                let _ = conn.execute("DELETE FROM cached_tracks WHERE id = ?", params![id]);
+            }
+        }
+        for id in valid {
+            for table in ["history", "likes", "playlist_tracks"] {
+                let _ = conn.execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO cached_tracks(id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit, cached_at)
+                         SELECT id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit, CAST(strftime('%s','now') AS INTEGER) * 1000
+                         FROM {table} WHERE id = ?"
+                    ),
+                    params![id],
+                );
+            }
+        }
+        drop(conn);
+        self.touch();
+    }
+
+    pub fn backup_settings(&self) -> BTreeMap<String, String> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare("SELECT key, value FROM settings")
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn backup_playlists(&self) -> Vec<BackupPlaylist> {
+        let lists: Vec<(i64, String, i64)> = self
+            .conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare("SELECT id, name, created_at FROM playlists ORDER BY created_at DESC")
+            .and_then(|mut s| s.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect())
+            .unwrap_or_default();
+        lists
+            .into_iter()
+            .map(|(id, name, created_at)| BackupPlaylist { id, name, created_at, tracks: self.playlist_tracks(id) })
+            .collect()
+    }
+
+    pub fn backup_lyrics(&self) -> Vec<BackupLyric> {
+        self.conn
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .prepare("SELECT id, text, updated_at FROM lyrics ORDER BY updated_at DESC")
+            .and_then(|mut s| s.query_map([], |r| Ok(BackupLyric { id: r.get(0)?, text: r.get(1)?, updated_at: r.get(2)? }))?.collect())
+            .unwrap_or_default()
+    }
+
+    pub fn restore(&self, data: &BackupData) {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(tx) = conn.unchecked_transaction() else {
+            return;
+        };
+        for table in ["likes", "history", "playlists", "playlist_tracks", "settings", "lyrics"] {
+            let _ = tx.execute(&format!("DELETE FROM {table}"), []);
+        }
+        let like_len = data.likes.len() as i64;
+        for (i, t) in data.likes.iter().enumerate() {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO likes(pos, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![like_len - i as i64, t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64],
+            );
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
+        for (i, t) in data.history.iter().enumerate() {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO history(played_at, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![now - i as i64, t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64],
+            );
+        }
+        for p in &data.playlists {
+            let _ = tx.execute("INSERT OR REPLACE INTO playlists(id, name, created_at) VALUES(?, ?, ?)", params![p.id, p.name, p.created_at]);
+            for (i, t) in p.tracks.iter().enumerate() {
+                let _ = tx.execute(
+                    "INSERT OR REPLACE INTO playlist_tracks(pid, pos, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+                     VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![p.id, i as i64 + 1, t.id, t.title, t.artist, t.album, t.duration, t.thumbnail, t.artist_id, t.is_album as i64, t.explicit as i64],
+                );
+            }
+        }
+        for l in &data.lyrics {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO lyrics(id, text, updated_at) VALUES(?, ?, ?)",
+                params![l.id, l.text, l.updated_at],
+            );
+        }
+        for (k, v) in &data.settings {
+            let _ = tx.execute(
+                "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
+                params![k, v],
+            );
+        }
+        if tx.commit().is_ok() {
+            drop(conn);
+            self.touch();
+            self.save();
+        }
     }
 
     pub fn cached_lyrics_any(&self, id: &str) -> Option<String> {

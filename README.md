@@ -54,7 +54,10 @@
 - Write your own lyrics or fix the timing with an offset, fullscreen too
 - Tray controls, so you can pause when the boss walks by
 - Speed, pitch, equalizer and audio quality
-- Played songs get cached for instant replay
+- Played songs get cached for instant replay, with a Cached tab for offline listening
+- Cache whole albums or playlists, and back up your local library when you move machines
+- Pulse audio visualizer behind the full player, with a Max Smoothness toggle when you want extra polish
+- Storage page to see what is taking space, clear music or cover art, and auto clean old songs
 - Single instance, clicking again just focuses the window
 - Material Web Components + Tailwind CSS 4
 - Desktop entry and GTK app id so your launcher knows it exists

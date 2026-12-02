@@ -81,6 +81,7 @@
 
 <div id="p-full" aria-hidden="true">
   <img id="fp-bg" alt="" decoding="async" class="absolute inset-0 size-full scale-125 object-cover blur-[64px]" style="opacity:0" />
+  <canvas id="fp-vis" class="fp-vis pointer-events-none absolute inset-0 size-full" aria-hidden="true"></canvas>
   <div class="absolute inset-0 scrim"></div>
   <button id="fp-close" class="press absolute left-8 top-8 z-20 grid size-14 place-items-center rounded-full bg-surface-container/90 text-on-surface shadow-lg shadow-black/30 hover:bg-surface-container-highest" aria-label="Close player"><span class="ms">expand_more</span></button>
   <div class="fp-pop relative z-10 mx-auto grid h-full w-full max-w-[1400px] grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] items-center gap-16 px-24 py-10">
@@ -137,6 +138,7 @@
   import { isLiked, refreshHistory, toggleLike } from '../lib/library';
   import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom } from '../lib/api';
   import { artUrl, cachedArt, esc, fmt, hydrateArt } from '../lib/ui';
+  import { mountVisualizer } from '../lib/visualizer';
   import { navigate } from 'astro:transitions/client';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -144,6 +146,7 @@
   const waveArt = $('p-wave').firstElementChild as HTMLElement;
   let waveTimer = 0;
   let waveStep = 0;
+  let smoothMotion = false;
   const syncWave = () => {
     const on = !bar.classList.contains('idle') && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!on) {
@@ -164,7 +167,7 @@
       }
       waveStep = (waveStep + 1) % 20;
       waveArt.style.transform = `translateX(${-waveStep}px)`;
-    }, 80);
+    }, smoothMotion ? 16 : 80);
   };
   document.addEventListener('visibilitychange', syncWave);
   const panel = $('lyrics-panel');
@@ -180,6 +183,7 @@
   const artFallback = $('p-art-fallback');
   const vol = $<HTMLInputElement>('p-vol');
   const full = $('p-full');
+  const visualizer = mountVisualizer($<HTMLCanvasElement>('fp-vis'));
   const fpSeek = $('fp-seek');
   const fpSeekInput = $<HTMLInputElement>('fp-seek-input');
   const fpVol = $('fp-vol');
@@ -200,9 +204,20 @@
     void getSettings()
       .then((s) => {
         panelClose = s.panel_close !== '0';
+        smoothMotion = s.smooth === '1';
       })
       .catch(() => {});
   window.addEventListener('melissm:panel-close', (e) => (panelClose = (e as CustomEvent<boolean>).detail));
+  window.addEventListener('melissm:visualizer', (e) => {
+    const next = (e as CustomEvent<{ smooth: boolean }>).detail.smooth;
+    if (next === smoothMotion) return;
+    smoothMotion = next;
+    if (waveTimer) {
+      clearInterval(waveTimer);
+      waveTimer = 0;
+      syncWave();
+    }
+  });
 
   const polar = (fn: (a: number) => number, steps = 220) => {
     let d = '';
@@ -439,6 +454,7 @@
   const openFull = () => {
     full.classList.add('open');
     full.setAttribute('aria-hidden', 'false');
+    visualizer.setOpen(true);
     if (panelClose) {
       setPanel(false);
       setQueue(false);
@@ -449,6 +465,7 @@
     setFpLyr(false);
     full.classList.remove('open');
     full.setAttribute('aria-hidden', 'true');
+    visualizer.setOpen(false);
   };
   bar.addEventListener('click', (e) => {
     if ((e.target as HTMLElement).closest('button, .xslider, #p-seek, #p-artist')) return;

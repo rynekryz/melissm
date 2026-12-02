@@ -5,14 +5,16 @@ const items = [
   { href: '/search', icon: 'search', label: 'Search' },
   { href: '/playlists', icon: 'queue_music', label: 'Playlists' },
   { href: '/library', icon: 'library_music', label: 'Library' },
+  { href: '/cached', icon: 'download_done', label: 'Cached' },
+  { href: '/storage', icon: 'storage', label: 'Storage' },
   { href: '/history', icon: 'history', label: 'History' },
   { href: '/settings', icon: 'settings', label: 'Settings' },
   { href: '/about', icon: 'info', label: 'About' },
 ];
 const active = (href: string) => (href === '/' ? path === '/' : path.startsWith(href));
 ---
-<nav class="flex w-24 shrink-0 flex-col items-center gap-2 rounded-[28px] bg-surface-container py-6 transition-colors duration-700">
-  <div class="mb-6 grid size-12 place-items-center rounded-[18px] bg-primary text-on-primary">
+<nav class="flex w-24 shrink-0 flex-col items-center gap-2 overflow-y-auto rounded-[28px] bg-surface-container py-4 transition-colors duration-700">
+  <div class="mb-4 grid size-12 shrink-0 place-items-center rounded-[18px] bg-primary text-on-primary">
     <svg viewBox="0 0 1024 1024" class="size-9" fill="none" stroke-linecap="round" stroke-width="84" aria-hidden="true">
       <path d="M 240 512 C 330 352, 430 352, 512 512 S 694 672, 784 512" transform="translate(0 85)" stroke="currentColor" opacity="0.45" />
       <path d="M 240 512 C 330 352, 430 352, 512 512 S 694 672, 784 512" transform="translate(0 -75)" stroke="currentColor" />

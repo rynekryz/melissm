@@ -2,6 +2,8 @@ import { navigate } from 'astro:transitions/client';
 import { cachedArts } from './api';
 import { addToQueue, current, playQueue, playRadio, subscribe, type Track } from './player';
 import { addToPlaylist, createPlaylist, getPlaylists, isLiked, toggleLike } from './library';
+import { isCached, paintCacheButtons, toggleCache } from './cache';
+import { toast } from './toast';
 
 export const fmt = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 
@@ -101,6 +103,7 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
         <button data-next class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Play next"><span class="ms text-on-surface-variant">playlist_play</span></button>
         <button data-add class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Add to queue"><span class="ms text-on-surface-variant">playlist_add</span></button>
         <button data-pl class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Add to playlist"><span class="ms text-on-surface-variant">library_add</span></button>
+        <button data-cache data-cache-id="${t.id}" class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="${isCached(t.id) ? 'Remove from cache' : 'Cache song'}"><span class="ms ${isCached(t.id) ? 'fill text-primary' : 'text-on-surface-variant'}">${isCached(t.id) ? 'download_done' : 'download'}</span></button>
         <button data-like class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Like"><span class="ms ${isLiked(t.id) ? 'fill text-primary' : ''}">favorite</span></button>
         <span class="w-12 text-right text-sm opacity-70">${t.duration ? fmt(t.duration) : ''}</span>
         ${opts.onRemove ? '<button data-remove class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Remove"><span class="ms text-on-surface-variant">delete</span></button>' : ''}
@@ -134,6 +137,14 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
       openPlaylistMenu(pl, track);
       return;
     }
+    const cache = target.closest('[data-cache]');
+    if (cache) {
+      e.stopPropagation();
+      void toggleCache(track)
+        .then((on) => toast(on ? 'Cached for offline.' : 'Removed from cache.', on ? 'success' : 'info', 1800))
+        .catch(() => toast('Could not update the cache.', 'error'));
+      return;
+    }
     const like = target.closest('[data-like]');
     if (like) {
       void toggleLike(track).then((liked) => {
@@ -151,6 +162,7 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
     else playQueue(tracks, +row.dataset.i!);
   };
   markActive(true);
+  paintCacheButtons();
   void hydrateArt(el, tracks);
 }
 
@@ -165,7 +177,7 @@ const closeMenu = () => {
   }
 };
 
-export function confirmDialog(message: string): Promise<boolean> {
+export function confirmDialog(message: string, confirmLabel = 'Delete', danger = true): Promise<boolean> {
   return new Promise((resolve) => {
     const back = document.createElement('div');
     back.className = 'modal-back fixed inset-0 z-[70] grid place-items-center bg-black/50 p-6 backdrop-blur-lg';
@@ -173,7 +185,7 @@ export function confirmDialog(message: string): Promise<boolean> {
       <p class="text-lg font-medium">${esc(message)}</p>
       <div class="mt-6 flex justify-end gap-2">
         <button data-no class="press h-12 rounded-full px-6 font-medium hover:bg-surface-container-highest">Cancel</button>
-        <button data-yes class="press h-12 rounded-full px-6 font-medium text-error hover:bg-error/10">Delete</button>
+        <button data-yes class="press h-12 rounded-full px-6 font-medium ${danger ? 'text-error hover:bg-error/10' : 'text-primary hover:bg-primary/10'}">${esc(confirmLabel)}</button>
       </div>
     </div>`;
     document.body.appendChild(back);

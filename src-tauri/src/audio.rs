@@ -6,6 +6,7 @@ use gstreamer::{
 use serde::Serialize;
 use std::{
     sync::{
+        atomic::{AtomicBool, Ordering},
         mpsc::{self, RecvTimeoutError},
         Arc, Mutex,
     },
@@ -25,6 +26,7 @@ pub enum Cmd {
     Volume(f32),
     Fade(u32),
     Visible(bool),
+    Smooth(bool),
 }
 
 pub enum Event {
@@ -41,6 +43,7 @@ pub struct Initial {
     pub speed: f64,
     pub pitch: f64,
     pub eq: [f64; 10],
+    pub smooth: bool,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -55,23 +58,36 @@ pub struct Filter {
     pub chain: gstreamer::Element,
     pub pitch: gstreamer::Element,
     pub eq: gstreamer::Element,
+    pub spectrum: Option<gstreamer::Element>,
 }
 
 fn build_filter() -> Result<Filter, gstreamer::glib::BoolError> {
     let pitch = ElementFactory::make("pitch").name("melissm_pitch").build()?;
     let eq = ElementFactory::make("equalizer-10bands").name("melissm_eq").build()?;
+    let spectrum = ElementFactory::make("spectrum").name("melissm_spectrum").build().ok();
     let bin = gstreamer::Bin::default();
     bin.add_many([&pitch, &eq])?;
     pitch.link(&eq)?;
+    if let Some(sp) = &spectrum {
+        sp.set_property("bands", 48u32);
+        sp.set_property("interval", 200_000_000u64);
+        sp.set_property("threshold", -70i32);
+        sp.set_property("message-magnitude", true);
+        sp.set_property("post-messages", false);
+        bin.add(sp)?;
+        eq.link(sp)?;
+    }
     let sink = pitch
         .static_pad("sink")
         .ok_or_else(|| gstreamer::glib::bool_error!("pitch has no sink pad"))?;
-    let src = eq
-        .static_pad("src")
-        .ok_or_else(|| gstreamer::glib::bool_error!("eq has no src pad"))?;
+    let src = match &spectrum {
+        Some(sp) => sp.static_pad("src"),
+        None => eq.static_pad("src"),
+    }
+    .ok_or_else(|| gstreamer::glib::bool_error!("filter has no src pad"))?;
     bin.add_pad(&gstreamer::GhostPad::with_target(&sink)?)?;
     bin.add_pad(&gstreamer::GhostPad::with_target(&src)?)?;
-    Ok(Filter { chain: bin.upcast(), pitch, eq })
+    Ok(Filter { chain: bin.upcast(), pitch, eq, spectrum })
 }
 
 struct Chain {
@@ -128,6 +144,7 @@ pub struct Player {
     pub filters: Arc<Mutex<Vec<Filter>>>,
     pub cb: Callback,
     speed: Arc<Mutex<f64>>,
+    spectrum: Arc<AtomicBool>,
 }
 
 impl Player {
@@ -137,11 +154,13 @@ impl Player {
         let filters: Arc<Mutex<Vec<Filter>>> = Arc::new(Mutex::new(Vec::new()));
         let cb: Callback = Arc::new(Mutex::new(None));
         let speed: Arc<Mutex<f64>> = Arc::new(Mutex::new(init.speed));
+        let spectrum = Arc::new(AtomicBool::new(false));
         let f2 = filters.clone();
         let c2 = cb.clone();
         let s2 = speed.clone();
-        thread::spawn(move || run(app, rx, f2, c2, s2, init));
-        Self { tx, filters, cb, speed }
+        let v2 = spectrum.clone();
+        thread::spawn(move || run(app, rx, f2, c2, s2, v2, init));
+        Self { tx, filters, cb, speed, spectrum }
     }
 
     pub fn send(&self, cmd: Cmd) {
@@ -169,6 +188,15 @@ impl Player {
             f.eq.set_property(format!("band{band}").as_str(), gain.clamp(-24.0, 12.0));
         }
     }
+
+    pub fn set_spectrum_active(&self, active: bool) {
+        self.spectrum.store(active, Ordering::Relaxed);
+        for f in self.filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            if let Some(sp) = &f.spectrum {
+                sp.set_property("post-messages", active);
+            }
+        }
+    }
 }
 
 fn run(
@@ -177,6 +205,7 @@ fn run(
     filters: Arc<Mutex<Vec<Filter>>>,
     cb: Callback,
     speed: Arc<Mutex<f64>>,
+    spectrum: Arc<AtomicBool>,
     init: Initial,
 ) {
     if gstreamer::init().is_err() {
@@ -200,6 +229,15 @@ fn run(
             f.eq.set_property(format!("band{band}").as_str(), init.eq[band].clamp(-24.0, 12.0));
         }
     }
+    let mut smooth = init.smooth;
+    let interval = if smooth { 50_000_000u64 } else { 200_000_000u64 };
+    let post = spectrum.load(Ordering::Relaxed);
+    for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        if let Some(sp) = &f.spectrum {
+            sp.set_property("interval", interval);
+            sp.set_property("post-messages", post);
+        }
+    }
     let mut active = 0usize;
     let mut volume = init.volume;
     let mut fade_secs = 0.0f64;
@@ -218,7 +256,7 @@ fn run(
         } else if !visible {
             Duration::from_millis(1000)
         } else if chains[active].playbin.current_state() == State::Playing {
-            Duration::from_millis(200)
+            Duration::from_millis(if smooth { 16 } else { 200 })
         } else {
             Duration::from_millis(500)
         };
@@ -312,6 +350,15 @@ fn run(
             Ok(Cmd::Visible(v)) => {
                 visible = v;
             }
+            Ok(Cmd::Smooth(v)) => {
+                smooth = v;
+                let interval = if v { 50_000_000u64 } else { 200_000_000u64 };
+                for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+                    if let Some(sp) = &f.spectrum {
+                        sp.set_property("interval", interval);
+                    }
+                }
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -363,6 +410,22 @@ fn run(
                     MessageView::Error(..) => {
                         chains[ci].stop();
                     }
+                    MessageView::Element(msg) if ci == active => {
+                        if let Some(st) = msg.structure() {
+                            if st.name() == "spectrum" {
+                                if let Ok(arr) = st.get::<gstreamer::glib::ValueArray>("magnitude") {
+                                    let bands = arr
+                                        .as_slice()
+                                        .iter()
+                                        .filter_map(|v| v.get::<f32>().ok())
+                                        .collect::<Vec<_>>();
+                                    if !bands.is_empty() {
+                                        let _ = app.emit("audio-spectrum", bands);
+                                    }
+                                }
+                            }
+                        }
+                    }
                     MessageView::Eos(..) if ci == active => {
                         let other = 1 - active;
                         if chains[other].prepared {
@@ -407,7 +470,8 @@ fn run(
                     duration = d.seconds() as f64;
                 }
             }
-            if last_emit.elapsed() >= Duration::from_millis(200) {
+            let status_interval = if smooth { Duration::from_millis(16) } else { Duration::from_millis(200) };
+            if last_emit.elapsed() >= status_interval {
                 last_emit = Instant::now();
                 let _ = app.emit("player-state", Status { playing, position, duration });
                 if let Some(f) = cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {

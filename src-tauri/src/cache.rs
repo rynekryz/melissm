@@ -1,9 +1,10 @@
 use crate::crypto;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-const MAX_AUDIO_CACHE: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_AUDIO_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Cache {
@@ -34,9 +35,9 @@ fn clean_except(dir: &Path, keep: Option<&str>) {
     }
 }
 
-fn trim_dir(dir: &Path, max: u64, keep: Option<&str>) {
+fn trim_dir(dir: &Path, max: u64, keep: Option<&str>) -> Vec<String> {
     let Ok(rd) = fs::read_dir(dir) else {
-        return;
+        return Vec::new();
     };
     let mut files: Vec<(PathBuf, u64, SystemTime, String)> = rd
         .flatten()
@@ -50,10 +51,11 @@ fn trim_dir(dir: &Path, max: u64, keep: Option<&str>) {
         .collect();
     let total: u64 = files.iter().map(|f| f.1).sum();
     if total <= max {
-        return;
+        return Vec::new();
     }
     files.sort_by_key(|f| f.2);
     let mut excess = total - max;
+    let mut removed = Vec::new();
     for (path, len, _, name) in files {
         if excess == 0 {
             break;
@@ -63,8 +65,41 @@ fn trim_dir(dir: &Path, max: u64, keep: Option<&str>) {
         }
         if fs::remove_file(&path).is_ok() {
             excess = excess.saturating_sub(len);
+            removed.push(name.trim_end_matches(".enc").to_string());
         }
     }
+    removed
+}
+
+fn dir_size(dir: &Path) -> u64 {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn clear_dir(dir: &Path) -> u64 {
+    let size = dir_size(dir);
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    for e in rd.flatten() {
+        let _ = fs::remove_file(e.path());
+    }
+    size
+}
+
+fn count_enc(dir: &Path) -> usize {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return 0;
+    };
+    rd.flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "enc"))
+        .count()
 }
 
 fn cache_home() -> PathBuf {
@@ -120,11 +155,39 @@ impl Cache {
         self.audio_path(id).is_file()
     }
 
-    pub fn store_audio(&self, id: &str, bytes: &[u8]) -> Result<(), String> {
-        let r = crypto::seal_file(&self.audio_path(id), bytes);
+    pub fn has_art(&self, id: &str) -> bool {
+        self.art_path(id).is_file()
+    }
+
+    pub fn store_audio(&self, id: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+        crypto::seal_file(&self.audio_path(id), bytes)?;
         let keep = format!("{id}.enc");
-        trim_dir(&self.root.join("audio"), MAX_AUDIO_CACHE, Some(&keep));
-        r
+        Ok(trim_dir(&self.root.join("audio"), MAX_AUDIO_CACHE, Some(&keep)))
+    }
+
+    pub fn remove(&self, id: &str) -> u64 {
+        let audio = self.audio_path(id);
+        let art = self.art_path(id);
+        let size = [&audio, &art]
+            .iter()
+            .filter_map(|p| fs::metadata(p).ok())
+            .map(|m| m.len())
+            .sum();
+        let _ = fs::remove_file(audio);
+        let _ = fs::remove_file(art);
+        size
+    }
+
+    pub fn audio_ids(&self) -> HashSet<String> {
+        let Ok(rd) = fs::read_dir(self.root.join("audio")) else {
+            return HashSet::new();
+        };
+        rd.flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.strip_suffix(".enc").map(str::to_string)
+            })
+            .collect()
     }
 
     pub fn store_art(&self, id: &str, bytes: &[u8]) -> Result<(), String> {
@@ -175,24 +238,38 @@ impl Cache {
     }
 
     pub fn size(&self) -> u64 {
-        [self.root.join("audio"), self.root.join("art")]
-            .iter()
-            .filter_map(|d| fs::read_dir(d).ok())
-            .flat_map(|rd| rd.flatten())
-            .filter_map(|e| e.metadata().ok())
-            .map(|m| m.len())
-            .sum()
+        self.audio_size() + self.art_size()
+    }
+
+    pub fn audio_size(&self) -> u64 {
+        dir_size(&self.root.join("audio"))
+    }
+
+    pub fn art_size(&self) -> u64 {
+        dir_size(&self.root.join("art"))
+    }
+
+    pub fn audio_count(&self) -> usize {
+        count_enc(&self.root.join("audio"))
+    }
+
+    pub fn art_count(&self) -> usize {
+        count_enc(&self.root.join("art"))
+    }
+
+    pub fn clear_audio(&self) -> u64 {
+        let size = clear_dir(&self.root.join("audio"));
+        self.drop_plain(None);
+        size
+    }
+
+    pub fn clear_art(&self) -> u64 {
+        let size = clear_dir(&self.root.join("art"));
+        clean_except(&work_dir(self.shm).join("art"), None);
+        size
     }
 
     pub fn clear(&self) -> u64 {
-        let size = self.size();
-        for sub in ["audio", "art"] {
-            if let Ok(rd) = fs::read_dir(self.root.join(sub)) {
-                for e in rd.flatten() {
-                    let _ = fs::remove_file(e.path());
-                }
-            }
-        }
-        size
+        self.clear_audio() + self.clear_art()
     }
 }

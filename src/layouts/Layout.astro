@@ -24,12 +24,16 @@ const path = Astro.url.pathname;
     <div transition:persist="player-root"><PlayerBar /></div>
     <script>
       import { invoke } from '@tauri-apps/api/core';
-      import { isTauri } from '../lib/api';
+      import { navigate } from 'astro:transitions/client';
+      import { isTauri, networkOk } from '../lib/api';
       import { initTheme } from '../lib/theme';
       import { initLibrary } from '../lib/library';
+      import { initCache } from '../lib/cache';
+      import { toast } from '../lib/toast';
       import { initSliders, initSwipe } from '../lib/xui';
       initTheme();
       void initLibrary().catch(() => {});
+      void initCache().catch(() => {});
       initSliders();
       initSwipe();
       const w = window as unknown as { __melissmLayout?: boolean };
@@ -38,6 +42,15 @@ const path = Astro.url.pathname;
         document.addEventListener('astro:page-load', () => initSliders());
         const root = document.documentElement;
         root.dataset.input = 'mouse';
+        const checkOffline = async () => {
+          if (!isTauri || location.pathname === '/cached') return;
+          let online = navigator.onLine;
+          if (online) online = await networkOk().catch(() => true);
+          if (online) return;
+          toast('You are offline. Showing your cached songs.', 'info', 6000);
+          await navigate('/cached').catch(() => {});
+        };
+        setTimeout(() => void checkOffline(), 250);
         const syncVisibility = () => {
           root.classList.toggle('window-hidden', document.hidden);
           if (isTauri) void invoke('set_window_visible', { visible: !document.hidden }).catch(() => {});

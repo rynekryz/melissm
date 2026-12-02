@@ -71,6 +71,11 @@ main { animation: rise-in 0.55s var(--spring); }
 @keyframes modal-pop { from { opacity: 0; transform: translateY(34px) scale(0.9); } }
 .modal-back { animation: fade-in 0.25s; }
 .modal-card { animation: modal-pop 0.45s var(--spring); }
+#toast-host { position: fixed; left: 50%; bottom: 116px; z-index: 90; display: flex; flex-direction: column; align-items: center; gap: 8px; transform: translateX(-50%); pointer-events: none; }
+.toast { max-width: min(92vw, 520px); border-radius: 999px; background: var(--md-sys-color-surface-container-highest); padding: 12px 20px; color: var(--md-sys-color-on-surface); font-size: 14px; font-weight: 500; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); opacity: 0; transform: translateY(14px) scale(0.96); transition: opacity 0.25s, transform 0.35s var(--spring); pointer-events: auto; cursor: pointer; }
+.toast.on { opacity: 1; transform: none; }
+.toast-success { background: var(--md-sys-color-primary-container); color: var(--md-sys-color-on-primary-container); }
+.toast-error { background: var(--md-sys-color-error); color: var(--md-sys-color-surface); }
 *, *::before, *::after { -webkit-user-select: none; user-select: none; }
 input, textarea, [contenteditable="true"], [contenteditable=""] { -webkit-user-select: text; user-select: text; }
 ::-webkit-scrollbar { width: 0; height: 0; display: none; }
@@ -114,6 +119,8 @@ button, [role="button"] { cursor: pointer; }
 
 #p-full { position: fixed; inset: 0; z-index: 40; overflow: hidden; visibility: hidden; opacity: 0; pointer-events: none; background: var(--md-sys-color-surface-container-low); transition: opacity 0.4s, visibility 0.4s; }
 #p-full #fp-bg { transition: opacity 0.7s; }
+#p-full #fp-vis { opacity: 0; mix-blend-mode: screen; transition: opacity 0.7s; }
+#p-full.open #fp-vis { opacity: 0.85; }
 #p-full .scrim { background: color-mix(in srgb, var(--md-sys-color-surface-container-lowest) 45%, transparent); transition: background-color 0.7s; }
 #p-full .fp-pop { transform: translateY(72px) scale(0.97); opacity: 0; transition: transform 0.55s var(--spring), opacity 0.4s; }
 #p-full .fp-art { clip-path: url(#fp-shape); border-radius: 24px; transition: opacity 0.55s, transform 0.6s var(--spring), border-radius 0.5s var(--spring); opacity: 0; }

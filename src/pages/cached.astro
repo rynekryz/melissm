@@ -1,0 +1,73 @@
+---
+import Layout from '../layouts/Layout.astro';
+---
+<Layout title="Cached">
+  <div class="mb-8 flex items-center justify-between">
+    <div>
+      <h1 class="text-5xl font-semibold tracking-tight">Cached</h1>
+      <p id="cached-count" class="mt-2 text-on-surface-variant">Loading your offline songs…</p>
+    </div>
+    <div class="flex gap-3">
+      <button id="cached-play" class="press flex h-14 items-center gap-2 rounded-full bg-primary px-6 font-medium text-on-primary"><span class="ms fill">play_arrow</span>Play all</button>
+      <button id="cached-clear" class="press flex h-14 items-center gap-2 rounded-full bg-surface-container-high px-6 font-medium"><span class="ms">delete</span>Clear</button>
+    </div>
+  </div>
+  <div id="cached-list" class="space-y-1"></div>
+  <p id="cached-status" class="mt-6 text-sm text-on-surface-variant"></p>
+</Layout>
+<script>
+  import { cacheInfo } from '../lib/api';
+  import { clearCached, listCached, removeCached, subscribeCache } from '../lib/cache';
+  import { playQueue, type Track } from '../lib/player';
+  import { confirmDialog, renderTracks } from '../lib/ui';
+  import { toast } from '../lib/toast';
+  import { onPage } from '../lib/page';
+
+  const sizeText = (bytes: number) => {
+    const mb = bytes / 1024 / 1024;
+    return mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(1)} MB`;
+  };
+
+  onPage('/cached', async () => {
+    const list = document.getElementById('cached-list')!;
+    const count = document.getElementById('cached-count')!;
+    const status = document.getElementById('cached-status')!;
+    const play = document.getElementById('cached-play')!;
+    const clear = document.getElementById('cached-clear')!;
+    let trackList: Track[] = [];
+    let seq = 0;
+    const paintSize = async () => {
+      const bytes = await cacheInfo().catch(() => 0);
+      status.textContent = bytes ? `Using ${sizeText(bytes)} on this device.` : '';
+    };
+    const draw = async () => {
+      const run = ++seq;
+      const tracks = await listCached().catch(() => []);
+      if (run !== seq || !list.isConnected) return;
+      trackList = tracks;
+      count.textContent = `${tracks.length} song${tracks.length === 1 ? '' : 's'} ready offline`;
+      if (!tracks.length) {
+        list.innerHTML = '<p class="px-2 py-8 text-on-surface-variant">Nothing cached yet. Tap the download icon on any song to keep it offline.</p>';
+      } else {
+        renderTracks(list, tracks, {
+          onRemove: (track) => {
+            void removeCached(track.id);
+            toast('Removed from cache.', 'info', 1800);
+          },
+        });
+      }
+      await paintSize();
+    };
+    play.addEventListener('click', () => trackList.length && playQueue(trackList, 0));
+    clear.addEventListener('click', async () => {
+      if (!trackList.length) return;
+      if (!(await confirmDialog('Remove all cached songs from this device?'))) return;
+      await clearCached();
+      toast('Cached songs cleared.', 'info');
+      await draw();
+    });
+    const off = subscribeCache(() => void draw());
+    document.addEventListener('astro:before-swap', () => off(), { once: true });
+    await draw();
+  });
+</script>

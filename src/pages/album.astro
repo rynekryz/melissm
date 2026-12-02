@@ -11,6 +11,7 @@ import Layout from '../layouts/Layout.astro';
 </Layout>
 <script>
   import { album, albumMore } from '../lib/api';
+  import { bindCacheAll } from '../lib/cache';
   import { playQueue } from '../lib/player';
   import { artUrl, esc, renderTracks } from '../lib/ui';
   import { onPage } from '../lib/page';
@@ -47,6 +48,7 @@ import Layout from '../layouts/Layout.astro';
           <div class="mt-6 flex gap-3">
             <button id="play-all" class="press flex h-14 items-center gap-2 rounded-full bg-primary px-6 font-medium text-on-primary"><span class="ms fill">play_arrow</span>Play</button>
             <button id="play-shuffle" class="press flex h-14 items-center gap-2 rounded-full bg-surface-container-high px-6 font-medium"><span class="ms">shuffle</span>Shuffle</button>
+            <button id="cache-all" class="press flex h-14 items-center gap-2 rounded-full bg-surface-container-high px-6 font-medium"><span class="ms">download</span>Cache all</button>
           </div>
         </div>`;
       let tracks = [...page.tracks];
@@ -54,6 +56,8 @@ import Layout from '../layouts/Layout.astro';
       let moreBtn: HTMLButtonElement | null = null;
       const playAll = head.querySelector<HTMLButtonElement>('#play-all')!;
       const playShuffle = head.querySelector<HTMLButtonElement>('#play-shuffle')!;
+      const cacheAll = head.querySelector<HTMLButtonElement>('#cache-all')!;
+      bindCacheAll(cacheAll, () => tracks);
       const draw = () => renderTracks(list, tracks);
       const drawMore = () => {
         if (!cont) {

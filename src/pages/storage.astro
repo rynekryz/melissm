@@ -1,0 +1,231 @@
+---
+import Layout from '../layouts/Layout.astro';
+---
+<Layout title="Storage">
+  <div class="mb-8 flex flex-wrap items-end justify-between gap-4">
+    <div>
+      <h1 class="text-5xl font-semibold tracking-tight">Storage</h1>
+      <p class="mt-2 text-on-surface-variant">Keep offline music tidy without losing the songs you love.</p>
+    </div>
+    <button id="storage-refresh" class="chip"><span class="ms text-[20px]">refresh</span>Refresh</button>
+  </div>
+
+  <section class="max-w-4xl rounded-[32px] bg-surface-container p-6">
+    <div class="flex flex-wrap items-end justify-between gap-6">
+      <div>
+        <p class="text-sm text-on-surface-variant">Cached on this device</p>
+        <p id="storage-used" class="mt-1 text-5xl font-semibold tracking-tight">0 MB</p>
+      </div>
+      <div class="text-right">
+        <p class="text-sm text-on-surface-variant">Music space left</p>
+        <p id="storage-free" class="mt-1 text-2xl font-medium">2 GB</p>
+      </div>
+    </div>
+    <div class="mt-6 h-4 overflow-hidden rounded-full bg-surface-container-highest">
+      <div id="storage-bar" class="h-full rounded-full bg-primary transition-[width] duration-500" style="width:0%"></div>
+    </div>
+    <div class="mt-3 flex flex-wrap justify-between gap-2 text-xs text-on-surface-variant">
+      <span id="storage-breakdown">Music and cover art</span>
+      <span id="storage-limit">2 GB music limit</span>
+    </div>
+  </section>
+
+  <div class="mt-6 grid max-w-4xl gap-6 lg:grid-cols-2">
+    <section class="rounded-[28px] bg-surface-container p-6">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <span class="ms text-[28px] text-primary">music_note</span>
+          <h2 class="mt-3 text-xl font-medium">Cached music</h2>
+          <p id="audio-count" class="mt-1 text-sm text-on-surface-variant">0 songs</p>
+        </div>
+        <p id="audio-size" class="text-2xl font-semibold tabular-nums">0 MB</p>
+      </div>
+      <button id="clear-audio" class="chip mt-6"><span class="ms text-[20px]">delete_sweep</span>Clear music</button>
+    </section>
+
+    <section class="rounded-[28px] bg-surface-container p-6">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <span class="ms text-[28px] text-tertiary">image</span>
+          <h2 class="mt-3 text-xl font-medium">Cover art</h2>
+          <p id="art-count" class="mt-1 text-sm text-on-surface-variant">0 covers</p>
+        </div>
+        <p id="art-size" class="text-2xl font-semibold tabular-nums">0 MB</p>
+      </div>
+      <button id="clear-art" class="chip mt-6"><span class="ms text-[20px]">delete_sweep</span>Clear art</button>
+    </section>
+  </div>
+
+  <section class="mt-6 max-w-4xl rounded-[28px] bg-surface-container p-6">
+    <div class="flex flex-wrap items-start justify-between gap-4">
+      <div class="flex gap-4">
+        <span class="ms grid size-12 shrink-0 place-items-center rounded-2xl bg-primary-container text-[26px] text-on-primary-container">auto_awesome</span>
+        <div>
+          <h2 class="text-xl font-medium">Optimize storage</h2>
+          <p class="mt-1 text-sm text-on-surface-variant">Keeps the 50 newest cached songs, anything you played twice, and the song playing now.</p>
+        </div>
+      </div>
+      <button id="storage-optimize" class="chip">Optimize now</button>
+    </div>
+    <p id="storage-status" class="mt-4 text-sm text-on-surface-variant"></p>
+  </section>
+
+  <section class="mt-6 max-w-4xl rounded-[28px] bg-surface-container p-6">
+    <div class="flex items-center justify-between gap-4">
+      <div class="flex gap-4">
+        <span class="ms grid size-12 shrink-0 place-items-center rounded-2xl bg-secondary-container text-[26px] text-on-secondary-container">cleaning_services</span>
+        <div>
+          <h2 class="text-xl font-medium">Auto clean</h2>
+          <p class="mt-1 text-sm text-on-surface-variant">Quietly removes old cached songs in the background.</p>
+        </div>
+      </div>
+      <button id="auto-clean-toggle" class="switch" data-on="false"><span class="knob"></span></button>
+    </div>
+    <div id="auto-clean-options" class="mt-5 flex flex-wrap items-center gap-2">
+      <span class="mr-1 text-sm text-on-surface-variant">Keep music for</span>
+      {[
+        { days: 7, label: '7 days' },
+        { days: 14, label: '14 days' },
+        { days: 30, label: '30 days' },
+        { days: 60, label: '60 days' },
+        { days: 90, label: '90 days' },
+      ].map((d) => (
+        <button data-days={d.days} class="chip">{d.label}</button>
+      ))}
+    </div>
+    <p id="auto-clean-status" class="mt-3 text-sm text-on-surface-variant"></p>
+  </section>
+</Layout>
+<script>
+  import { listen } from '@tauri-apps/api/event';
+  import { getSettings, isTauri, setAutoClean, storageClearArt, storageClearAudio, storageOptimize, storageStats, type StorageStats } from '../lib/api';
+  import { onPage } from '../lib/page';
+  import { toast } from '../lib/toast';
+  import { confirmDialog } from '../lib/ui';
+
+  const sizeText = (bytes: number) => {
+    const mb = bytes / 1024 / 1024;
+    if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+    return mb < 1 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${mb.toFixed(1)} MB`;
+  };
+
+  onPage('/storage', async () => {
+    const used = document.getElementById('storage-used')!;
+    const free = document.getElementById('storage-free')!;
+    const bar = document.getElementById('storage-bar')!;
+    const breakdown = document.getElementById('storage-breakdown')!;
+    const limit = document.getElementById('storage-limit')!;
+    const audioSize = document.getElementById('audio-size')!;
+    const artSize = document.getElementById('art-size')!;
+    const audioCount = document.getElementById('audio-count')!;
+    const artCount = document.getElementById('art-count')!;
+    const status = document.getElementById('storage-status')!;
+    const autoStatus = document.getElementById('auto-clean-status')!;
+    const toggle = document.getElementById('auto-clean-toggle')!;
+    const options = document.getElementById('auto-clean-options')!;
+    let days = 30;
+    let busy = false;
+
+    const paintDays = () => {
+      options.querySelectorAll<HTMLElement>('[data-days]').forEach((b) => b.classList.toggle('on', +b.dataset.days! === days));
+      options.style.opacity = toggle.dataset.on === 'true' ? '1' : '0.5';
+    };
+
+    const paint = (s: StorageStats) => {
+      const total = s.audio + s.art;
+      const pct = s.limit ? Math.min(100, (s.audio / s.limit) * 100) : 0;
+      used.textContent = sizeText(total);
+      free.textContent = sizeText(Math.max(0, s.limit - s.audio));
+      bar.style.width = `${pct}%`;
+      breakdown.textContent = `${sizeText(s.audio)} music and ${sizeText(s.art)} art`;
+      limit.textContent = `${sizeText(s.limit)} music limit`;
+      audioSize.textContent = sizeText(s.audio);
+      artSize.textContent = sizeText(s.art);
+      audioCount.textContent = `${s.audio_count} song${s.audio_count === 1 ? '' : 's'}`;
+      artCount.textContent = `${s.art_count} cover${s.art_count === 1 ? '' : 's'}`;
+    };
+
+    const refresh = async () => {
+      try {
+        paint(await storageStats());
+      } catch {
+        status.textContent = 'Could not read storage.';
+      }
+    };
+
+    const run = async (action: () => Promise<StorageStats>, message: string) => {
+      if (busy) return;
+      busy = true;
+      try {
+        paint(await action());
+        status.textContent = message;
+      } catch (error) {
+        status.textContent = `Could not finish: ${error}`;
+      } finally {
+        busy = false;
+      }
+    };
+
+    document.getElementById('storage-refresh')!.addEventListener('click', () => void refresh());
+    document.getElementById('clear-audio')!.addEventListener('click', async () => {
+      if (!(await confirmDialog('Remove every cached song? Cover art stays.'))) return;
+      await run(storageClearAudio, 'Cached music cleared.');
+      toast('Cached music cleared.', 'info');
+    });
+    document.getElementById('clear-art')!.addEventListener('click', async () => {
+      if (!(await confirmDialog('Remove every cached cover image?'))) return;
+      await run(storageClearArt, 'Cover art cleared.');
+      toast('Cover art cleared.', 'info');
+    });
+    document.getElementById('storage-optimize')!.addEventListener('click', async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        const result = await storageOptimize();
+        paint(result.stats);
+        status.textContent = result.removed
+          ? `Removed ${result.removed} song${result.removed === 1 ? '' : 's'} and freed ${sizeText(result.freed)}.`
+          : 'Nothing to clean up right now.';
+        if (result.removed) toast('Storage optimized.', 'info');
+      } catch (error) {
+        status.textContent = `Could not optimize: ${error}`;
+      } finally {
+        busy = false;
+      }
+    });
+
+    toggle.addEventListener('click', async () => {
+      const on = toggle.dataset.on !== 'true';
+      toggle.dataset.on = String(on);
+      paintDays();
+      await setAutoClean(on, days).catch(() => {});
+      autoStatus.textContent = on ? `Checking every 30 minutes and keeping ${days} days of music.` : 'Auto clean is off.';
+    });
+    options.addEventListener('click', async (event) => {
+      const chip = (event.target as HTMLElement).closest<HTMLElement>('[data-days]');
+      if (!chip) return;
+      days = +chip.dataset.days!;
+      paintDays();
+      if (toggle.dataset.on === 'true') {
+        await setAutoClean(true, days).catch(() => {});
+        autoStatus.textContent = `Checking every 30 minutes and keeping ${days} days of music.`;
+      }
+    });
+
+    if (isTauri) {
+      const settings = await getSettings().catch(() => ({} as Record<string, string>));
+      toggle.dataset.on = String(settings.auto_clean === '1');
+      days = Math.max(1, Math.min(365, +(settings.auto_clean_days || 30)));
+      paintDays();
+      autoStatus.textContent = toggle.dataset.on === 'true' ? `Checking every 30 minutes and keeping ${days} days of music.` : '';
+      const unlisten = await Promise.all([
+        listen('storage-changed', () => void refresh()),
+        listen<[string, boolean]>('cache-changed', () => void refresh()),
+        listen('cache-cleared', () => void refresh()),
+      ]);
+      document.addEventListener('astro:before-swap', () => unlisten.forEach((off) => off()), { once: true });
+    }
+
+    await refresh();
+  });
+</script>

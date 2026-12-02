@@ -65,6 +65,20 @@ import Layout from '../layouts/Layout.astro';
       </div>
       <button id="panel-toggle" class="switch" data-on="true"><span class="knob"></span></button>
     </div>
+    <div class="mb-5 flex items-center justify-between">
+      <div>
+        <p class="font-medium">Audio Visualizer</p>
+        <p class="text-sm text-on-surface-variant">Pulse bars react to the song behind the full player.</p>
+      </div>
+      <button id="visualizer-toggle" class="switch" data-on="true"><span class="knob"></span></button>
+    </div>
+    <div class="mb-5 flex items-center justify-between">
+      <div>
+        <p class="font-medium">Max Smoothness</p>
+        <p class="text-sm text-on-surface-variant">Runs progress, motion and the visualizer at your screen's refresh rate. Uses more CPU.</p>
+      </div>
+      <button id="smooth-toggle" class="switch" data-on="false"><span class="knob"></span></button>
+    </div>
     <div>
       <p class="font-medium">UI scale</p>
       <p class="mb-4 text-sm text-on-surface-variant">Dynamic follows your system's text scaling, a touch smaller so more fits.</p>
@@ -203,7 +217,7 @@ import Layout from '../layouts/Layout.astro';
     <p class="mb-4 text-sm text-on-surface-variant">Everything is stored locally on this machine.</p>
     <div class="mb-5 flex items-center justify-between">
       <div>
-        <p class="font-medium">Keep songs offline</p>
+        <p class="font-medium">Cache songs automatically</p>
         <p class="text-sm text-on-surface-variant">Songs you play get stored for instant replay and offline listening.</p>
       </div>
       <button id="cache-toggle" class="switch" data-on="true"><span class="knob"></span></button>
@@ -215,10 +229,19 @@ import Layout from '../layouts/Layout.astro';
       </div>
       <button id="autoload-toggle" class="switch" data-on="true"><span class="knob"></span></button>
     </div>
+    <div class="mt-6 rounded-2xl bg-surface-container-high p-5">
+      <p class="font-medium">Backup</p>
+      <p class="text-sm text-on-surface-variant">Save your likes, playlists, history, lyrics and settings. Cached songs stay on this device.</p>
+      <div class="mt-4 flex flex-wrap gap-3">
+        <button id="backup-export" class="chip"><span class="ms text-[20px]">download</span>Export backup</button>
+        <button id="backup-restore" class="chip"><span class="ms text-[20px]">upload</span>Restore backup</button>
+      </div>
+      <p id="backup-status" class="mt-3 text-sm text-on-surface-variant"></p>
+    </div>
     <div class="mt-5 flex flex-wrap gap-3">
       <button id="clear-recent" class="chip">Clear listening history</button>
       <button id="clear-likes" class="chip">Clear liked songs</button>
-      <button id="clear-cache" class="chip">Clear downloaded songs</button>
+      <button id="clear-cache" class="chip">Clear cached songs</button>
       <button id="reset-all" class="chip">Reset everything</button>
     </div>
     <p id="cache-status" class="mt-4 text-sm text-on-surface-variant"></p>
@@ -232,7 +255,9 @@ import Layout from '../layouts/Layout.astro';
 </Layout>
 <script>
   import { loadOpts, saveOpts, pushTheme, applyScaleSoon, type ThemeOpts } from '../lib/theme';
-  import { cacheClear, cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutocache, setAutoload, setHideExplicit, setPanelClose, setSpeed, setPitch, setEq, systemScale } from '../lib/api';
+  import { cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutocache, setAutoload, setHideExplicit, setPanelClose, setSmooth, setSpeed, setPitch, setEq, setVisualizer, systemScale } from '../lib/api';
+  import { clearCached } from '../lib/cache';
+  import { exportBackup, restoreBackup } from '../lib/backup';
   import { getQuality, getVolume, setVolume, setQuality, setCrossfade, type Quality } from '../lib/player';
   import { clearLikes, clearHistory, deletePlaylist, getPlaylists, initLibrary } from '../lib/library';
   import { confirmDialog, esc, getArtQuality, setArtQuality, type ArtQuality } from '../lib/ui';
@@ -263,9 +288,12 @@ import Layout from '../layouts/Layout.astro';
     const autoloadToggle = document.getElementById('autoload-toggle')!;
     const cacheStatus = document.getElementById('cache-status')!;
     const dataStatus = document.getElementById('data-status')!;
+    const backupStatus = document.getElementById('backup-status')!;
     const qualityGroup = document.getElementById('quality-group')!;
     const artQualityGroup = document.getElementById('art-quality-group')!;
     const explicitToggle = document.getElementById('explicit-toggle')!;
+    const visualizerToggle = document.getElementById('visualizer-toggle')!;
+    const smoothToggle = document.getElementById('smooth-toggle')!;
     const speedSlider = document.getElementById('speed-slider')!;
     const speedInput = document.getElementById('speed-input') as HTMLInputElement;
     const speedLabel = document.getElementById('speed-label')!;
@@ -418,7 +446,7 @@ import Layout from '../layouts/Layout.astro';
       try {
         const bytes = await cacheInfo();
         const mb = bytes / 1024 / 1024;
-        cacheStatus.textContent = `Downloaded songs take up ${mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(1)} MB`}.`;
+        cacheStatus.textContent = `Cached songs take up ${mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(1)} MB`}.`;
       } catch {
         cacheStatus.textContent = '';
       }
@@ -429,6 +457,8 @@ import Layout from '../layouts/Layout.astro';
       lyrLrclib.classList.toggle('on', s.lyr_lrclib !== '0');
       lyrNetease.classList.toggle('on', s.lyr_netease !== '0');
       panelToggle.dataset.on = String(s.panel_close !== '0');
+      visualizerToggle.dataset.on = String(s.visualizer !== '0');
+      smoothToggle.dataset.on = String(s.smooth === '1');
       return s.autocache !== '0';
     });
     cacheToggle.addEventListener('click', async () => {
@@ -447,11 +477,39 @@ import Layout from '../layouts/Layout.astro';
       void setPanelClose(on);
       window.dispatchEvent(new CustomEvent('melissm:panel-close', { detail: on }));
     });
+    visualizerToggle.addEventListener('click', () => {
+      const on = (visualizerToggle.dataset.on ?? 'true') !== 'true';
+      visualizerToggle.dataset.on = String(on);
+      void setVisualizer(on);
+      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: on, smooth: smoothToggle.dataset.on === 'true' } }));
+    });
+    smoothToggle.addEventListener('click', () => {
+      const on = (smoothToggle.dataset.on ?? 'false') !== 'true';
+      smoothToggle.dataset.on = String(on);
+      void setSmooth(on);
+      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: visualizerToggle.dataset.on !== 'false', smooth: on } }));
+    });
     document.getElementById('clear-cache')!.addEventListener('click', async () => {
-      if (!(await confirmDialog('Delete all downloaded songs?'))) return;
-      await cacheClear();
+      if (!(await confirmDialog('Remove all cached songs from this device?'))) return;
+      await clearCached();
       void paintCache();
-      dataStatus.textContent = 'Downloaded songs cleared.';
+      dataStatus.textContent = 'Cached songs cleared.';
+    });
+    document.getElementById('backup-export')!.addEventListener('click', async () => {
+      backupStatus.textContent = '';
+      try {
+        if (await exportBackup()) backupStatus.textContent = 'Backup saved.';
+      } catch (error) {
+        backupStatus.textContent = `Could not export backup: ${error}`;
+      }
+    });
+    document.getElementById('backup-restore')!.addEventListener('click', async () => {
+      backupStatus.textContent = '';
+      try {
+        if (await restoreBackup()) backupStatus.textContent = 'Backup restored. Reloading…';
+      } catch (error) {
+        backupStatus.textContent = `Could not restore backup: ${error}`;
+      }
     });
     colorInput.addEventListener('input', () => {
       opts.source = { color: colorInput.value };
@@ -666,7 +724,12 @@ import Layout from '../layouts/Layout.astro';
       cacheToggle.dataset.on = 'true';
       autoloadToggle.dataset.on = 'true';
       panelToggle.dataset.on = 'true';
+      visualizerToggle.dataset.on = 'true';
+      smoothToggle.dataset.on = 'false';
       explicitToggle.dataset.on = 'false';
+      void setVisualizer(true);
+      void setSmooth(false);
+      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: true, smooth: false } }));
       eq.forEach((g, i) => void setEq(i, g));
       paintLyrOffset();
       paint();
