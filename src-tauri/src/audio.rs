@@ -413,7 +413,7 @@ fn run(
                     MessageView::Element(msg) if ci == active => {
                         if let Some(st) = msg.structure() {
                             if st.name() == "spectrum" {
-                                if let Ok(arr) = st.get::<gstreamer::glib::ValueArray>("magnitude") {
+                                if let Ok(arr) = st.get::<gstreamer::List>("magnitude") {
                                     let bands = arr
                                         .as_slice()
                                         .iter()

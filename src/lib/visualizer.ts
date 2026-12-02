@@ -68,8 +68,8 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
     const gap = Math.max(2, width / count * 0.38);
     const bar = (width - gap * (count - 1)) / count;
     const half = count / 2;
-    const base = height * 0.91;
-    const max = height * 0.38;
+    const base = height;
+    const max = height * 0.42;
     const gradient = ctx.createLinearGradient(0, base - max, 0, base);
     gradient.addColorStop(0, colors[1]);
     gradient.addColorStop(0.55, colors[0]);
