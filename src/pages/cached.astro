@@ -47,7 +47,7 @@ import Layout from '../layouts/Layout.astro';
       trackList = tracks;
       count.textContent = `${tracks.length} song${tracks.length === 1 ? '' : 's'} ready offline`;
       if (!tracks.length) {
-        list.innerHTML = '<p class="px-2 py-8 text-on-surface-variant">Nothing cached yet. Tap the download icon on any song to keep it offline.</p>';
+        list.innerHTML = '<p class="px-2 py-8 text-on-surface-variant">Nothing cached yet. Songs save here automatically when you play them.</p>';
       } else {
         renderTracks(list, tracks, {
           onRemove: (track) => {

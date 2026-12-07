@@ -230,7 +230,7 @@ fn run(
         }
     }
     let mut smooth = init.smooth;
-    let interval = if smooth { 50_000_000u64 } else { 200_000_000u64 };
+    let interval = if smooth { 16_000_000u64 } else { 200_000_000u64 };
     let post = spectrum.load(Ordering::Relaxed);
     for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         if let Some(sp) = &f.spectrum {
@@ -256,7 +256,7 @@ fn run(
         } else if !visible {
             Duration::from_millis(1000)
         } else if chains[active].playbin.current_state() == State::Playing {
-            Duration::from_millis(if smooth { 16 } else { 200 })
+            Duration::from_millis(if smooth { 4 } else { 200 })
         } else {
             Duration::from_millis(500)
         };
@@ -352,7 +352,7 @@ fn run(
             }
             Ok(Cmd::Smooth(v)) => {
                 smooth = v;
-                let interval = if v { 50_000_000u64 } else { 200_000_000u64 };
+                let interval = if v { 16_000_000u64 } else { 200_000_000u64 };
                 for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                     if let Some(sp) = &f.spectrum {
                         sp.set_property("interval", interval);
@@ -470,7 +470,7 @@ fn run(
                     duration = d.seconds() as f64;
                 }
             }
-            let status_interval = if smooth { Duration::from_millis(16) } else { Duration::from_millis(200) };
+            let status_interval = if smooth { Duration::from_millis(4) } else { Duration::from_millis(200) };
             if last_emit.elapsed() >= status_interval {
                 last_emit = Instant::now();
                 let _ = app.emit("player-state", Status { playing, position, duration });

@@ -145,29 +145,67 @@
   const bar = $('player');
   const waveArt = $('p-wave').firstElementChild as HTMLElement;
   let waveTimer = 0;
-  let waveStep = 0;
+  let waveFrame = 0;
+  let waveOffset = 0;
+  let waveAt = 0;
   let smoothMotion = false;
+  const paintWave = (now: number) => {
+    if (!waveAt) waveAt = now;
+    const dt = Math.min(120, now - waveAt);
+    waveAt = now;
+    waveOffset = (waveOffset + dt / 80) % 20;
+    waveArt.style.transform = `translateX(${-waveOffset.toFixed(2)}px)`;
+  };
+  const stopWave = () => {
+    if (waveTimer) {
+      clearInterval(waveTimer);
+      waveTimer = 0;
+    }
+    if (waveFrame) {
+      cancelAnimationFrame(waveFrame);
+      waveFrame = 0;
+    }
+    waveAt = 0;
+    waveArt.style.willChange = 'auto';
+  };
   const syncWave = () => {
     const on = !bar.classList.contains('idle') && !document.hidden && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (!on) {
+      stopWave();
+      return;
+    }
+    waveArt.style.willChange = 'transform';
+    if (smoothMotion) {
       if (waveTimer) {
         clearInterval(waveTimer);
         waveTimer = 0;
-        waveArt.style.willChange = 'auto';
       }
+      if (waveFrame) return;
+      waveAt = performance.now();
+      const tick = (now: number) => {
+        if (!waveArt.isConnected) {
+          stopWave();
+          return;
+        }
+        paintWave(now);
+        waveFrame = requestAnimationFrame(tick);
+      };
+      waveFrame = requestAnimationFrame(tick);
       return;
     }
+    if (waveFrame) {
+      cancelAnimationFrame(waveFrame);
+      waveFrame = 0;
+    }
     if (waveTimer) return;
-    waveArt.style.willChange = 'transform';
+    waveAt = performance.now();
     waveTimer = window.setInterval(() => {
       if (!waveArt.isConnected) {
-        clearInterval(waveTimer);
-        waveTimer = 0;
+        stopWave();
         return;
       }
-      waveStep = (waveStep + 1) % 20;
-      waveArt.style.transform = `translateX(${-waveStep}px)`;
-    }, smoothMotion ? 16 : 80);
+      paintWave(performance.now());
+    }, 80);
   };
   document.addEventListener('visibilitychange', syncWave);
   const panel = $('lyrics-panel');
@@ -212,11 +250,8 @@
     const next = (e as CustomEvent<{ smooth: boolean }>).detail.smooth;
     if (next === smoothMotion) return;
     smoothMotion = next;
-    if (waveTimer) {
-      clearInterval(waveTimer);
-      waveTimer = 0;
-      syncWave();
-    }
+    stopWave();
+    syncWave();
   });
 
   const polar = (fn: (a: number) => number, steps = 220) => {

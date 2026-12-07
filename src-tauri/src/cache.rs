@@ -155,10 +155,6 @@ impl Cache {
         self.audio_path(id).is_file()
     }
 
-    pub fn has_art(&self, id: &str) -> bool {
-        self.art_path(id).is_file()
-    }
-
     pub fn store_audio(&self, id: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
         crypto::seal_file(&self.audio_path(id), bytes)?;
         let keep = format!("{id}.enc");

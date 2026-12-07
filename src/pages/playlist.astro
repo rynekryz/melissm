@@ -8,7 +8,6 @@ import Layout from '../layouts/Layout.astro';
       <p id="p-count" class="mt-2 text-on-surface-variant"></p>
     </div>
     <div class="flex shrink-0 gap-3">
-      <button id="p-cache" class="press flex h-14 items-center gap-2 rounded-full bg-surface-container-high px-6 font-medium"><span class="ms">download</span>Cache all</button>
       <button id="p-rename" class="press grid size-14 place-items-center rounded-full bg-surface-container-high" aria-label="Rename"><span class="ms">edit</span></button>
       <button id="play-all" class="press flex h-14 items-center gap-2 rounded-full bg-primary px-6 font-medium text-on-primary"><span class="ms fill">play_arrow</span>Play all</button>
     </div>
@@ -17,7 +16,6 @@ import Layout from '../layouts/Layout.astro';
 </Layout>
 <script>
   import { fetchPlaylistTracks, getPlaylists, initLibrary, removeFromPlaylist, renamePlaylist } from '../lib/library';
-  import { bindCacheAll } from '../lib/cache';
   import { playQueue, type Track } from '../lib/player';
   import { promptDialog, renderTracks } from '../lib/ui';
   import { navigate } from 'astro:transitions/client';
@@ -33,7 +31,6 @@ import Layout from '../layouts/Layout.astro';
     const countEl = document.getElementById('p-count')!;
     const list = document.getElementById('p-tracks')!;
     const playAll = document.getElementById('play-all')!;
-    const cacheAll = document.getElementById('p-cache') as HTMLButtonElement;
     const renameBtn = document.getElementById('p-rename')!;
     await initLibrary().catch(() => {});
     if (run !== seq || !nameEl.isConnected) return;
@@ -55,7 +52,6 @@ import Layout from '../layouts/Layout.astro';
       });
     };
     playAll.addEventListener('click', () => tracks.length && playQueue(tracks, 0));
-    bindCacheAll(cacheAll, () => tracks);
     renameBtn.addEventListener('click', async () => {
       const name = await promptDialog('Rename playlist', nameEl.textContent ?? '', 'Save');
       if (!name) return;

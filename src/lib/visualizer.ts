@@ -16,6 +16,8 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   let target = new Float32Array(48);
   let level = new Float32Array(48);
   let colorAt = 0;
+  let lastFrame = 0;
+  let lastBand = 0;
   let ready = false;
 
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -91,41 +93,58 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
     ctx.globalCompositeOperation = 'source-over';
   };
 
-  const smooth = () => {
-    const k = config.smooth ? 0.34 : 0.65;
-    for (let i = 0; i < target.length; i++) level[i] += (target[i] - level[i]) * k;
+  const smooth = (dt: number) => {
+    const attack = 1 - Math.exp(-30 * dt);
+    const release = 1 - Math.exp(-6 * dt);
+    for (let i = 0; i < target.length; i++) {
+      const diff = target[i] - level[i];
+      level[i] += diff * (diff > 0 ? attack : release);
+      if (level[i] < 0.002) level[i] = 0;
+    }
   };
 
-  const loop = () => {
-    if (!active || !config.smooth) {
+  const loop = (now: number) => {
+    if (!active) {
       frame = 0;
       return;
     }
-    smooth();
-    draw();
+    if (!lastFrame) lastFrame = now;
+    const elapsed = now - lastFrame;
+    if (elapsed >= (config.smooth ? 0 : 1000 / 60)) {
+      const dt = Math.min(0.05, elapsed / 1000);
+      lastFrame = now;
+      if (now - lastBand > 600) target.fill(0);
+      smooth(dt);
+      draw();
+    }
     frame = requestAnimationFrame(loop);
+  };
+
+  const start = () => {
+    if (frame) return;
+    lastFrame = 0;
+    lastBand = performance.now();
+    frame = requestAnimationFrame(loop);
+  };
+
+  const stop = () => {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    ctx.clearRect(0, 0, width, height);
   };
 
   const sync = () => {
     const next = config.enabled && open && !document.hidden && !reduced.matches && isTauri;
-    if (next === active) {
-      if (active && config.smooth && !frame) loop();
-      return;
-    }
+    if (next === active) return;
     active = next;
     void setVisualizerActive(active).catch(() => {});
     if (active) {
       resize();
       readColors();
-      if (config.smooth) {
-        if (!frame) loop();
-      } else {
-        draw();
-      }
+      draw();
+      start();
     } else {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      ctx.clearRect(0, 0, width, height);
+      stop();
     }
   };
 
@@ -138,8 +157,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
         level = new Float32Array(values.length);
       }
       for (let i = 0; i < values.length; i++) target[i] = normalize(values[i]);
-      smooth();
-      if (!config.smooth) draw();
+      lastBand = performance.now();
     }).then(() => {
       ready = true;
       sync();
@@ -155,13 +173,6 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   window.addEventListener('melissm:visualizer', (event) => {
     const detail = (event as CustomEvent<Config>).detail;
     config = { enabled: detail.enabled, smooth: detail.smooth };
-    if (config.smooth) {
-      if (active && !frame) loop();
-    } else if (frame) {
-      cancelAnimationFrame(frame);
-      frame = 0;
-      draw();
-    }
     sync();
   });
   document.addEventListener('visibilitychange', sync);
@@ -172,7 +183,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
       return;
     }
     resize();
-    if (active && !config.smooth) draw();
+    if (active) draw();
   });
   observer.observe(canvas);
 

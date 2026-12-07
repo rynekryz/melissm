@@ -175,21 +175,6 @@ async fn resolve_url(state: &AppState, id: &str, quality: &str) -> Result<(Strin
     Ok((url, dur, ua.to_string()))
 }
 
-async fn cache_art(yt: &Yt, cache: &Cache, track: &Track) {
-    if track.thumbnail.is_empty() || cache.has_art(&track.id) {
-        return;
-    }
-    let Ok(r) = yt.http.get(&track.thumbnail).send().await else {
-        return;
-    };
-    if !r.status().is_success() {
-        return;
-    }
-    if let Ok(bytes) = r.bytes().await {
-        let _ = cache.store_art(&track.id, &bytes);
-    }
-}
-
 fn cache_evictions(app: &AppHandle, cache: &Cache, store: &Store, evicted: Vec<String>) {
     for id in evicted {
         cache.remove(&id);
@@ -272,9 +257,7 @@ async fn start_index(app: AppHandle, i: usize, push_history: bool) {
     if url.starts_with("file:") {
         state.store.cache_add(&t);
         state.cache.drop_plain(Some(&t.id));
-    } else if matches!(state.store.setting("autocache").as_deref(), Some("1") | None)
-        && !state.cache.has_audio(&t.id)
-    {
+    } else if !state.cache.has_audio(&t.id) {
         cache_track(app.clone(), state.yt.http.clone(), state.cache.clone(), state.store.clone(), t.clone(), url.clone());
     }
     {
@@ -801,7 +784,7 @@ fn set_quality(state: State<'_, AppState>, quality: String) {
 fn get_settings(state: State<'_, AppState>) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     for key in [
-        "volume", "speed", "pitch", "eq", "quality", "crossfade", "shuffle", "repeat", "autocache", "autoload",
+        "volume", "speed", "pitch", "eq", "quality", "crossfade", "shuffle", "repeat", "autoload",
         "lyr_lrclib", "lyr_netease", "lyrics_offset", "panel_close",
     ] {
         m.insert(key.to_string(), state.store.setting(key).unwrap_or_default());
@@ -846,11 +829,6 @@ fn set_crossfade(state: State<'_, AppState>, seconds: u32) {
 }
 
 #[tauri::command]
-fn set_autocache(state: State<'_, AppState>, enabled: bool) {
-    state.store.set_setting("autocache", if enabled { "1" } else { "0" });
-}
-
-#[tauri::command]
 fn set_autoload(state: State<'_, AppState>, enabled: bool) {
     state.store.set_setting("autoload", if enabled { "1" } else { "0" });
 }
@@ -858,19 +836,6 @@ fn set_autoload(state: State<'_, AppState>, enabled: bool) {
 #[tauri::command]
 fn cache_info(state: State<'_, AppState>) -> u64 {
     state.cache.size()
-}
-
-#[tauri::command]
-fn cached_ids(state: State<'_, AppState>) -> Vec<String> {
-    let mut out = Vec::new();
-    for id in state.store.cached_ids() {
-        if state.cache.has_audio(&id) {
-            out.push(id);
-        } else {
-            state.store.cache_remove(&id);
-        }
-    }
-    out
 }
 
 #[tauri::command]
@@ -884,32 +849,6 @@ fn cached_tracks(state: State<'_, AppState>) -> Vec<Track> {
         }
     }
     out
-}
-
-#[tauri::command]
-async fn cache_song(app: AppHandle, state: State<'_, AppState>, track: Track) -> Result<(), String> {
-    if state.cache.has_audio(&track.id) {
-        state.store.cache_add(&track);
-        return Ok(());
-    }
-    let quality = state.quality.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let (url, _dur, _ua) = resolve_url(&state, &track.id, &quality).await?;
-    if url.starts_with("file:") {
-        state.store.cache_add(&track);
-        return Ok(());
-    }
-    let r = state.yt.http.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !r.status().is_success() {
-        return Err(format!("cache failed with {}", r.status()));
-    }
-    let bytes = r.bytes().await.map_err(|e| e.to_string())?;
-    let evicted = state.cache.store_audio(&track.id, &bytes)?;
-    cache_evictions(&app, &state.cache, &state.store, evicted);
-    cache_art(&state.yt, &state.cache, &track).await;
-    let _ = lyrics::fetch(&state.store, &state.yt.http, &track.id, &track.title, &track.artist, &track.album, track.duration).await;
-    state.store.cache_add(&track);
-    let _ = app.emit("cache-changed", (track.id, true));
-    Ok(())
 }
 
 #[tauri::command]
@@ -1559,8 +1498,8 @@ fn main() {
             search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, load_more_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
-            set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autocache, set_autoload,
-            cache_info, cached_ids, cached_tracks, cache_song, uncache_song, cached_arts, cache_clear, network_ok,
+            set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autoload,
+            cache_info, cached_tracks, uncache_song, cached_arts, cache_clear, network_ok,
             storage_stats, storage_clear_audio, storage_clear_art, storage_optimize, set_auto_clean,
             set_visualizer, set_smooth, set_visualizer_active,
             backup_export, backup_write, backup_restore, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,

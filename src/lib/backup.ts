@@ -6,7 +6,6 @@ import {
   getSettings,
   lyricsSetOffset,
   lyricsSetProvider,
-  setAutocache,
   setAutoload,
   setEq,
   setHideExplicit,
@@ -59,7 +58,6 @@ const syncRuntime = async () => {
     const eq = JSON.parse(settings.eq ?? '[]');
     if (Array.isArray(eq) && eq.length === 10) eq.forEach((gain, band) => void setEq(band, +gain || 0));
   } catch {}
-  void setAutocache(settings.autocache !== '0');
   void setAutoload(settings.autoload !== '0');
   void setPanelClose(settings.panel_close !== '0');
   void setHideExplicit(localStorage.getItem('melissm.explicit') === '1');

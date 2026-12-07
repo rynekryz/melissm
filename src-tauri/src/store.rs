@@ -475,15 +475,6 @@ impl Store {
         self.touch();
     }
 
-    pub fn cached_ids(&self) -> Vec<String> {
-        self.conn
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .prepare("SELECT id FROM cached_tracks ORDER BY cached_at DESC")
-            .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect())
-            .unwrap_or_default()
-    }
-
     pub fn cached_tracks(&self) -> Vec<Track> {
         self.conn
             .lock()

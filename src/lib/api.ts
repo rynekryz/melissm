@@ -42,9 +42,7 @@ export const setSmooth = (enabled: boolean) => invoke('set_smooth', { enabled })
 export const setVisualizerActive = (active: boolean) => invoke('set_visualizer_active', { active });
 export const getSettings = () => invoke<Record<string, string>>('get_settings');
 export const cacheInfo = () => invoke<number>('cache_info');
-export const cachedIds = () => invoke<string[]>('cached_ids');
 export const cachedTracks = () => invoke<Track[]>('cached_tracks');
-export const cacheSong = (track: Track) => invoke('cache_song', { track });
 export const uncacheSong = (id: string) => invoke<number>('uncache_song', { id });
 export const cachedArts = (ids: string[]) => invoke<[string, string][]>('cached_arts', { ids });
 export const cacheClear = () => invoke<number>('cache_clear');
@@ -59,7 +57,6 @@ export const networkOk = () => invoke<boolean>('network_ok');
 export const backupExport = (local: Record<string, string>) => invoke<string>('backup_export', { local });
 export const backupWrite = (path: string, data: string) => invoke('backup_write', { path, data });
 export const backupRestore = (path: string) => invoke<Record<string, string>>('backup_restore', { path });
-export const setAutocache = (enabled: boolean) => invoke('set_autocache', { enabled });
 export const likesList = () => invoke<Track[]>('likes_list');
 export const historyList = () => invoke<Track[]>('history_list');
 export const playlistsList = () => invoke<PlaylistMeta[]>('playlists_list');

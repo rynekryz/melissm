@@ -214,14 +214,7 @@ import Layout from '../layouts/Layout.astro';
 
   <section class="mb-6 max-w-3xl rounded-[28px] bg-surface-container p-6">
     <h2 class="mb-1 text-xl font-medium">Data</h2>
-    <p class="mb-4 text-sm text-on-surface-variant">Everything is stored locally on this machine.</p>
-    <div class="mb-5 flex items-center justify-between">
-      <div>
-        <p class="font-medium">Cache songs automatically</p>
-        <p class="text-sm text-on-surface-variant">Songs you play get stored for instant replay and offline listening.</p>
-      </div>
-      <button id="cache-toggle" class="switch" data-on="true"><span class="knob"></span></button>
-    </div>
+    <p class="mb-4 text-sm text-on-surface-variant">Everything is stored locally on this machine. Songs cache automatically as you play them.</p>
     <div class="flex items-center justify-between">
       <div>
         <p class="font-medium">Auto load playlists</p>
@@ -255,7 +248,7 @@ import Layout from '../layouts/Layout.astro';
 </Layout>
 <script>
   import { loadOpts, saveOpts, pushTheme, applyScaleSoon, type ThemeOpts } from '../lib/theme';
-  import { cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutocache, setAutoload, setHideExplicit, setPanelClose, setSmooth, setSpeed, setPitch, setEq, setVisualizer, systemScale } from '../lib/api';
+  import { cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutoload, setHideExplicit, setPanelClose, setSmooth, setSpeed, setPitch, setEq, setVisualizer, systemScale } from '../lib/api';
   import { clearCached } from '../lib/cache';
   import { exportBackup, restoreBackup } from '../lib/backup';
   import { getQuality, getVolume, setVolume, setQuality, setCrossfade, type Quality } from '../lib/player';
@@ -284,7 +277,6 @@ import Layout from '../layouts/Layout.astro';
     const fadeSlider = document.getElementById('fade-slider')!;
     const fadeInput = document.getElementById('fade-input') as HTMLInputElement;
     const fadeLabel = document.getElementById('fade-label')!;
-    const cacheToggle = document.getElementById('cache-toggle')!;
     const autoloadToggle = document.getElementById('autoload-toggle')!;
     const cacheStatus = document.getElementById('cache-status')!;
     const dataStatus = document.getElementById('data-status')!;
@@ -451,20 +443,13 @@ import Layout from '../layouts/Layout.astro';
         cacheStatus.textContent = '';
       }
     };
-    const cacheOn = getSettings().then((s) => {
-      cacheToggle.dataset.on = String(s.autocache !== '0');
+    const settingsReady = getSettings().then((s) => {
       autoloadToggle.dataset.on = String(s.autoload !== '0');
       lyrLrclib.classList.toggle('on', s.lyr_lrclib !== '0');
       lyrNetease.classList.toggle('on', s.lyr_netease !== '0');
       panelToggle.dataset.on = String(s.panel_close !== '0');
       visualizerToggle.dataset.on = String(s.visualizer !== '0');
       smoothToggle.dataset.on = String(s.smooth === '1');
-      return s.autocache !== '0';
-    });
-    cacheToggle.addEventListener('click', async () => {
-      const on = (cacheToggle.dataset.on ?? 'true') !== 'true';
-      cacheToggle.dataset.on = String(on);
-      void setAutocache(on);
     });
     autoloadToggle.addEventListener('click', () => {
       const on = (autoloadToggle.dataset.on ?? 'true') !== 'true';
@@ -718,10 +703,8 @@ import Layout from '../layouts/Layout.astro';
       void lyricsSetProvider('netease', true);
       lyrLrclib.classList.add('on');
       lyrNetease.classList.add('on');
-      void setAutocache(true);
       void setAutoload(true);
       void setPanelClose(true);
-      cacheToggle.dataset.on = 'true';
       autoloadToggle.dataset.on = 'true';
       panelToggle.dataset.on = 'true';
       visualizerToggle.dataset.on = 'true';
@@ -765,7 +748,7 @@ import Layout from '../layouts/Layout.astro';
     });
     paintLyrOffset();
     paint();
-    void cacheOn.then(() => paint());
+    void settingsReady.then(() => paint());
     void paintCache();
     void systemScale()
       .then((s) => {
