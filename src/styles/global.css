@@ -107,6 +107,12 @@ button, [role="button"] { cursor: pointer; }
 .no-blur #player { background: var(--md-sys-color-surface-container-high); }
 .no-blur #lyrics-panel, .no-blur #queue-panel { background: var(--md-sys-color-surface-container-high); }
 
+html.battery-saver .glass, html.battery-saver .lyrics-glass { backdrop-filter: none; -webkit-backdrop-filter: none; background: var(--md-sys-color-surface-container-high); }
+html.battery-saver .wave { animation-timing-function: steps(27); }
+html.battery-saver .skeleton::after { animation-timing-function: steps(42); }
+html.battery-saver .xslider.dragging .xfill { animation-timing-function: steps(27); }
+html.battery-saver { scroll-behavior: auto; }
+
 .glass { background: color-mix(in srgb, var(--md-sys-color-primary-container) 14%, color-mix(in srgb, var(--md-sys-color-surface-container) 88%, transparent)); backdrop-filter: blur(44px) saturate(1.7); -webkit-backdrop-filter: blur(44px) saturate(1.7); }
 .lyrics-glass { background: color-mix(in srgb, var(--md-sys-color-primary-container) 14%, color-mix(in srgb, var(--md-sys-color-surface-container) 86%, transparent)); backdrop-filter: blur(48px) saturate(1.7); -webkit-backdrop-filter: blur(48px) saturate(1.7); }
 #lyrics-panel, #queue-panel { transition: translate 0.5s var(--spring); }

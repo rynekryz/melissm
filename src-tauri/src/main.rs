@@ -10,7 +10,7 @@ mod queue;
 mod store;
 mod theming;
 
-use audio::{Cmd, Event, Initial, Player};
+use audio::{Cmd, Event, Initial, Perf, Player};
 use cache::Cache;
 use innertube::{Track, Yt};
 use lyrics::Lyrics;
@@ -21,6 +21,7 @@ use std::{
     fs,
     sync::atomic::{AtomicU64, Ordering},
     sync::Mutex,
+    time::Duration,
 };
 use store::Store;
 use tauri::{
@@ -175,6 +176,17 @@ async fn resolve_url(state: &AppState, id: &str, quality: &str) -> Result<(Strin
     Ok((url, dur, ua.to_string()))
 }
 
+fn cache_enabled(store: &Store) -> bool {
+    store.setting("cache_enabled").as_deref() != Some("0")
+}
+
+fn cache_limit(store: &Store) -> u64 {
+    store
+        .setting("cache_limit")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(cache::DEFAULT_AUDIO_CACHE)
+}
+
 fn cache_evictions(app: &AppHandle, cache: &Cache, store: &Store, evicted: Vec<String>) {
     for id in evicted {
         cache.remove(&id);
@@ -190,22 +202,41 @@ fn cache_track(
     store: std::sync::Arc<Store>,
     track: Track,
     url: String,
+    ua: String,
 ) {
-    if url.starts_with("file:") {
+    if url.starts_with("file:") || !cache_enabled(&store) {
         return;
     }
+    log::line(&format!("cache start for {}", track.id));
     tauri::async_runtime::spawn(async move {
-        if let Ok(r) = http.get(&url).send().await {
-            if r.status().is_success() {
-                if let Ok(bytes) = r.bytes().await {
-                    if let Ok(evicted) = cache.store_audio(&track.id, &bytes) {
-                        cache_evictions(&app, &cache, &store, evicted);
-                        store.cache_add(&track);
-                        let _ = lyrics::fetch(&store, &http, &track.id, &track.title, &track.artist, &track.album, track.duration).await;
-                        let _ = app.emit("cache-changed", (track.id.clone(), true));
+        let mut req = http
+            .get(&url)
+            .timeout(Duration::from_secs(120))
+            .header(reqwest::header::ACCEPT, "*/*")
+            .header(reqwest::header::REFERER, "https://music.youtube.com/")
+            .header(reqwest::header::ORIGIN, "https://music.youtube.com");
+        if !ua.is_empty() {
+            req = req.header(reqwest::header::USER_AGENT, ua);
+        }
+        match req.send().await {
+            Ok(r) if r.status().is_success() => match r.bytes().await {
+                Ok(bytes) => {
+                    log::line(&format!("cache download for {}: {} bytes", track.id, bytes.len()));
+                    match cache.store_audio(&track.id, &bytes, cache_limit(&store)) {
+                        Ok(evicted) => {
+                            cache_evictions(&app, &cache, &store, evicted);
+                            store.cache_add(&track);
+                            let _ = lyrics::fetch(&store, &http, &track.id, &track.title, &track.artist, &track.album, track.duration).await;
+                            let _ = app.emit("cache-changed", (track.id.clone(), true));
+                            log::line(&format!("cache saved for {}", track.id));
+                        }
+                        Err(e) => log::line(&format!("cache write failed for {}: {e}", track.id)),
                     }
                 }
-            }
+                Err(e) => log::line(&format!("cache body failed for {}: {e}", track.id)),
+            },
+            Ok(r) => log::line(&format!("cache failed for {}: {}", track.id, r.status())),
+            Err(e) => log::line(&format!("cache failed for {}: {e}", track.id)),
         }
     });
 }
@@ -258,7 +289,7 @@ async fn start_index(app: AppHandle, i: usize, push_history: bool) {
         state.store.cache_add(&t);
         state.cache.drop_plain(Some(&t.id));
     } else if !state.cache.has_audio(&t.id) {
-        cache_track(app.clone(), state.yt.http.clone(), state.cache.clone(), state.store.clone(), t.clone(), url.clone());
+        cache_track(app.clone(), state.yt.http.clone(), state.cache.clone(), state.store.clone(), t.clone(), url.clone(), ua.clone());
     }
     {
         let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -785,6 +816,7 @@ fn get_settings(state: State<'_, AppState>) -> BTreeMap<String, String> {
     let mut m = BTreeMap::new();
     for key in [
         "volume", "speed", "pitch", "eq", "quality", "crossfade", "shuffle", "repeat", "autoload",
+        "visualizer", "perf", "cache_enabled", "cache_limit", "auto_clean", "auto_clean_days",
         "lyr_lrclib", "lyr_netease", "lyrics_offset", "panel_close",
     ] {
         m.insert(key.to_string(), state.store.setting(key).unwrap_or_default());
@@ -926,13 +958,13 @@ struct OptimizeResult {
     stats: StorageStats,
 }
 
-fn stats_of(cache: &Cache) -> StorageStats {
+fn stats_of(store: &Store, cache: &Cache) -> StorageStats {
     StorageStats {
         audio: cache.audio_size(),
         art: cache.art_size(),
         audio_count: cache.audio_count(),
         art_count: cache.art_count(),
-        limit: cache::MAX_AUDIO_CACHE,
+        limit: cache_limit(store),
     }
 }
 
@@ -1015,7 +1047,7 @@ fn maybe_auto_clean(app: &AppHandle) {
 
 #[tauri::command]
 fn storage_stats(state: State<'_, AppState>) -> StorageStats {
-    stats_of(&state.cache)
+    stats_of(&state.store, &state.cache)
 }
 
 #[tauri::command]
@@ -1024,14 +1056,14 @@ fn storage_clear_audio(app: AppHandle, state: State<'_, AppState>) -> StorageSta
     state.store.cache_clear();
     let _ = app.emit("cache-cleared", ());
     let _ = app.emit("storage-changed", ());
-    stats_of(&state.cache)
+    stats_of(&state.store, &state.cache)
 }
 
 #[tauri::command]
 fn storage_clear_art(app: AppHandle, state: State<'_, AppState>) -> StorageStats {
     state.cache.clear_art();
     let _ = app.emit("storage-changed", ());
-    stats_of(&state.cache)
+    stats_of(&state.store, &state.cache)
 }
 
 #[tauri::command]
@@ -1039,7 +1071,7 @@ fn storage_optimize(app: AppHandle, state: State<'_, AppState>) -> OptimizeResul
     let current = current_track_id(&state);
     let (removed, freed) = prune_cache(&app, &state.store, &state.cache, None, 50, current);
     let _ = app.emit("storage-changed", ());
-    OptimizeResult { removed, freed, stats: stats_of(&state.cache) }
+    OptimizeResult { removed, freed, stats: stats_of(&state.store, &state.cache) }
 }
 
 #[tauri::command]
@@ -1062,9 +1094,26 @@ fn set_visualizer(state: State<'_, AppState>, enabled: bool) {
 }
 
 #[tauri::command]
-fn set_smooth(state: State<'_, AppState>, enabled: bool) {
-    state.store.set_setting("smooth", if enabled { "1" } else { "0" });
-    state.player.send(Cmd::Smooth(enabled));
+fn set_perf(state: State<'_, AppState>, mode: String) {
+    let perf = Perf::parse(&mode);
+    state.store.set_setting("perf", &mode);
+    state.player.send(Cmd::Perf(perf));
+}
+
+#[tauri::command]
+fn set_cache_enabled(state: State<'_, AppState>, enabled: bool) {
+    state.store.set_setting("cache_enabled", if enabled { "1" } else { "0" });
+}
+
+#[tauri::command]
+fn set_cache_limit(app: AppHandle, state: State<'_, AppState>, limit: u64) -> StorageStats {
+    state.store.set_setting("cache_limit", &limit.to_string());
+    for id in state.cache.trim_audio(limit) {
+        state.store.cache_remove(&id);
+        let _ = app.emit("cache-changed", (id, false));
+    }
+    let _ = app.emit("storage-changed", ());
+    stats_of(&state.store, &state.cache)
 }
 
 #[tauri::command]
@@ -1344,12 +1393,24 @@ fn read_settings(store: &Store) -> Initial {
         .unwrap_or_else(|| vec![0.0; 10]);
     let mut arr = [0.0f64; 10];
     arr.copy_from_slice(&eq);
+    let perf = match store.setting("perf") {
+        Some(v) => Perf::parse(&v),
+        None => {
+            let perf = if store.setting("battery_saver").as_deref() == Some("1") {
+                Perf::Battery
+            } else {
+                Perf::Balanced
+            };
+            store.set_setting("perf", if perf == Perf::Battery { "battery" } else { "balanced" });
+            perf
+        }
+    };
     Initial {
         volume: f("volume", 1.0).clamp(0.0, 1.0),
         speed: f("speed", 1.0),
         pitch: f("pitch", 1.0),
         eq: arr,
-        smooth: store.setting("smooth").as_deref() == Some("1"),
+        perf,
     }
 }
 
@@ -1376,6 +1437,7 @@ fn main() {
             }
             let initial = read_settings(&store);
             let cache = Cache::new();
+            cache.trim_audio(cache_limit(&store));
             store.cache_reconcile(&cache.audio_ids());
             let player = Player::new(handle.clone(), initial);
             let cb_app = handle.clone();
@@ -1501,7 +1563,7 @@ fn main() {
             set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autoload,
             cache_info, cached_tracks, uncache_song, cached_arts, cache_clear, network_ok,
             storage_stats, storage_clear_audio, storage_clear_art, storage_optimize, set_auto_clean,
-            set_visualizer, set_smooth, set_visualizer_active,
+            set_visualizer, set_perf, set_cache_enabled, set_cache_limit, set_visualizer_active,
             backup_export, backup_write, backup_restore, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,
             likes_list, like_toggle, likes_clear, history_list, history_remove, history_clear,
             store_import, playlists_list, playlist_create, playlist_rename, playlist_delete,

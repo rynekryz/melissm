@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import type { PerfMode } from './perf';
 import type { Track } from './player';
 import type { AlbumPage, ArtistPage, PlaylistMeta, SearchSection, Section } from './types';
 
@@ -38,7 +39,7 @@ export const setPitch = (value: number) => invoke('set_pitch', { value });
 export const setEq = (band: number, gain: number) => invoke('set_eq', { band, gain });
 export const setCrossfade = (seconds: number) => invoke('set_crossfade', { seconds });
 export const setVisualizer = (enabled: boolean) => invoke('set_visualizer', { enabled });
-export const setSmooth = (enabled: boolean) => invoke('set_smooth', { enabled });
+export const setPerf = (mode: PerfMode) => invoke('set_perf', { mode });
 export const setVisualizerActive = (active: boolean) => invoke('set_visualizer_active', { active });
 export const getSettings = () => invoke<Record<string, string>>('get_settings');
 export const cacheInfo = () => invoke<number>('cache_info');
@@ -53,6 +54,8 @@ export const storageClearAudio = () => invoke<StorageStats>('storage_clear_audio
 export const storageClearArt = () => invoke<StorageStats>('storage_clear_art');
 export const storageOptimize = () => invoke<OptimizeResult>('storage_optimize');
 export const setAutoClean = (enabled: boolean, days: number) => invoke('set_auto_clean', { enabled, days });
+export const setCacheEnabled = (enabled: boolean) => invoke('set_cache_enabled', { enabled });
+export const setCacheLimit = (limit: number) => invoke<StorageStats>('set_cache_limit', { limit });
 export const networkOk = () => invoke<boolean>('network_ok');
 export const backupExport = (local: Record<string, string>) => invoke<string>('backup_export', { local });
 export const backupWrite = (path: string, data: string) => invoke('backup_write', { path, data });

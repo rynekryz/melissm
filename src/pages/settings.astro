@@ -72,12 +72,18 @@ import Layout from '../layouts/Layout.astro';
       </div>
       <button id="visualizer-toggle" class="switch" data-on="true"><span class="knob"></span></button>
     </div>
-    <div class="mb-5 flex items-center justify-between">
-      <div>
-        <p class="font-medium">Max Smoothness</p>
-        <p class="text-sm text-on-surface-variant">Runs progress, motion and the visualizer at your screen's refresh rate. Uses more CPU.</p>
+    <div class="mb-5">
+      <p class="font-medium">Performance</p>
+      <p class="mb-3 text-sm text-on-surface-variant">Max smoothness runs every animation at your screen's refresh rate. Balanced slows the heavy visual bits. Battery saver caps the whole app at 30 Hz.</p>
+      <div class="flex flex-wrap gap-2" id="perf-group" data-value="balanced">
+        {[
+          { id: 'max', label: 'Max smoothness' },
+          { id: 'balanced', label: 'Balanced' },
+          { id: 'battery', label: 'Battery saver' },
+        ].map((p) => (
+          <button data-perf={p.id} class="chip">{p.label}</button>
+        ))}
       </div>
-      <button id="smooth-toggle" class="switch" data-on="false"><span class="knob"></span></button>
     </div>
     <div>
       <p class="font-medium">UI scale</p>
@@ -212,6 +218,102 @@ import Layout from '../layouts/Layout.astro';
     </div>
   </section>
 
+  <section class="mb-6 max-w-3xl rounded-[32px] bg-surface-container p-6">
+    <div class="flex items-center justify-between">
+      <h2 class="text-xl font-medium">Storage</h2>
+      <button id="storage-refresh" class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-high" aria-label="Refresh storage"><span class="ms text-on-surface-variant">refresh</span></button>
+    </div>
+    <div class="mt-6 flex items-end justify-between gap-4">
+      <p class="flex items-baseline gap-2"><span id="storage-used" class="text-5xl font-semibold tracking-[-0.06em]">0 MB</span><span class="text-sm text-on-surface-variant">used</span></p>
+      <p id="storage-free" class="pb-1 text-sm text-on-surface-variant">2 GB in total</p>
+    </div>
+    <div class="storage-track mt-4"><span id="storage-bar" class="storage-fill" style="width:0%"></span></div>
+    <div class="mt-4 grid gap-2">
+      <div class="rounded-[22px] bg-surface-container-high px-5 py-4">
+        <div class="flex items-center gap-4">
+          <span class="ms text-[22px] text-on-surface-variant">download</span>
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">Save songs offline</p>
+            <p class="text-sm text-on-surface-variant">Cache songs automatically as you play them</p>
+          </div>
+          <button id="cache-enabled-toggle" class="switch" data-on="true"><span class="knob"></span></button>
+        </div>
+      </div>
+      <div class="rounded-[22px] bg-surface-container-high px-5 py-4">
+        <div class="flex items-center gap-4">
+          <span class="ms text-[22px] text-on-surface-variant">music_note</span>
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">Song cache</p>
+            <p class="text-sm text-on-surface-variant"><span id="audio-count">0 songs</span> · <span id="audio-size">0 B</span></p>
+          </div>
+          <button id="clear-audio" class="press grid size-10 place-items-center rounded-full hover:bg-surface-container" aria-label="Clear song cache"><span class="ms text-on-surface-variant">delete</span></button>
+        </div>
+        <div class="storage-track mt-3"><span id="audio-bar" class="storage-fill" style="width:0%"></span></div>
+      </div>
+      <div class="rounded-[22px] bg-surface-container-high px-5 py-4">
+        <div class="flex items-center gap-4">
+          <span class="ms text-[22px] text-on-surface-variant">image</span>
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">Image cache</p>
+            <p class="text-sm text-on-surface-variant"><span id="art-count">0 covers</span> · <span id="art-size">0 B</span></p>
+          </div>
+          <button id="clear-art" class="press grid size-10 place-items-center rounded-full hover:bg-surface-container" aria-label="Clear image cache"><span class="ms text-on-surface-variant">delete</span></button>
+        </div>
+        <div class="storage-track mt-3"><span id="art-bar" class="storage-fill" style="width:0%"></span></div>
+      </div>
+      <div class="rounded-[22px] bg-surface-container-high px-5 py-4">
+        <div class="flex items-center gap-4">
+          <span class="ms text-[22px] text-on-surface-variant">cleaning_services</span>
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">Auto clean</p>
+            <p class="text-sm text-on-surface-variant">Automatically remove old cached songs</p>
+          </div>
+          <button id="auto-clean-toggle" class="switch" data-on="false"><span class="knob"></span></button>
+        </div>
+        <div class="mt-4 flex items-center justify-between text-sm">
+          <span>Keep songs for</span>
+          <span id="auto-clean-days-label" class="tabular-nums text-on-surface-variant">30 days</span>
+        </div>
+        <div id="auto-clean-slider" class="xslider mt-1 w-full">
+          <input id="auto-clean-days" type="range" min="7" max="90" step="1" value="30" aria-label="Keep cached songs for days" />
+          <div class="xtrack"></div>
+          <div class="xfill"></div>
+          <div class="xhandle"></div>
+        </div>
+        <p id="auto-clean-status" class="mt-2 text-xs text-on-surface-variant"></p>
+      </div>
+      <div class="rounded-[22px] bg-surface-container-high px-5 py-4">
+        <div class="flex items-center justify-between gap-4">
+          <div class="flex items-center gap-4">
+            <span class="ms text-[22px] text-on-surface-variant">storage</span>
+            <div>
+              <p class="font-medium">Max cache size</p>
+              <p class="text-sm text-on-surface-variant">Oldest songs go first when this fills up</p>
+            </div>
+          </div>
+          <span id="cache-limit-label" class="shrink-0 text-sm tabular-nums text-on-surface-variant">2 GB</span>
+        </div>
+        <div id="cache-limit-slider" class="xslider mt-3 w-full">
+          <input id="cache-limit" type="range" min="0" max="8" step="1" value="3" aria-label="Maximum cache size" />
+          <div class="xtrack"></div>
+          <div class="xfill"></div>
+          <div class="xhandle"></div>
+        </div>
+      </div>
+      <div class="rounded-[22px] bg-surface-container-high px-5 py-4">
+        <div class="flex items-center gap-4">
+          <span class="ms text-[22px] text-on-surface-variant">auto_awesome</span>
+          <div class="min-w-0 flex-1">
+            <p class="font-medium">Optimize storage</p>
+            <p class="text-sm text-on-surface-variant">Keeps the 50 newest songs, anything you played twice, and the song playing now.</p>
+          </div>
+          <button id="storage-optimize" class="chip shrink-0">Optimize</button>
+        </div>
+        <p id="storage-status" class="mt-3 text-xs text-on-surface-variant"></p>
+      </div>
+    </div>
+  </section>
+
   <section class="mb-6 max-w-3xl rounded-[28px] bg-surface-container p-6">
     <h2 class="mb-1 text-xl font-medium">Data</h2>
     <p class="mb-4 text-sm text-on-surface-variant">Everything is stored locally on this machine. Songs cache automatically as you play them.</p>
@@ -234,10 +336,8 @@ import Layout from '../layouts/Layout.astro';
     <div class="mt-5 flex flex-wrap gap-3">
       <button id="clear-recent" class="chip">Clear listening history</button>
       <button id="clear-likes" class="chip">Clear liked songs</button>
-      <button id="clear-cache" class="chip">Clear cached songs</button>
       <button id="reset-all" class="chip">Reset everything</button>
     </div>
-    <p id="cache-status" class="mt-4 text-sm text-on-surface-variant"></p>
     <p id="data-status" class="mt-2 text-sm text-on-surface-variant"></p>
   </section>
 
@@ -246,10 +346,38 @@ import Layout from '../layouts/Layout.astro';
     <canvas id="snake-canvas" width="720" height="720" class="block cursor-pointer"></canvas>
   </div>
 </Layout>
+<style>
+  .storage-track {
+    position: relative;
+    height: 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+  }
+  .storage-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    min-width: 6px;
+    border-radius: 999px;
+    background: var(--md-sys-color-primary);
+    transition: width 0.45s var(--spring);
+  }
+  .storage-fill::after {
+    content: "";
+    position: absolute;
+    right: -3px;
+    top: 50%;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--md-sys-color-primary);
+    transform: translateY(-50%);
+  }
+</style>
 <script>
+  import { listen } from '@tauri-apps/api/event';
   import { loadOpts, saveOpts, pushTheme, applyScaleSoon, type ThemeOpts } from '../lib/theme';
-  import { cacheInfo, getSettings, lyricsSetOffset, lyricsSetProvider, setAutoload, setHideExplicit, setPanelClose, setSmooth, setSpeed, setPitch, setEq, setVisualizer, systemScale } from '../lib/api';
-  import { clearCached } from '../lib/cache';
+  import { getSettings, isTauri, lyricsSetOffset, lyricsSetProvider, setAutoClean, setAutoload, setCacheEnabled, setCacheLimit, setHideExplicit, setPanelClose, setPerf, setSpeed, setPitch, setEq, setVisualizer, storageClearArt, storageClearAudio, storageOptimize, storageStats, systemScale, type StorageStats } from '../lib/api';
+  import { applyPerf, normalizePerf, type PerfMode } from '../lib/perf';
   import { exportBackup, restoreBackup } from '../lib/backup';
   import { getQuality, getVolume, setVolume, setQuality, setCrossfade, type Quality } from '../lib/player';
   import { clearLikes, clearHistory, deletePlaylist, getPlaylists, initLibrary } from '../lib/library';
@@ -257,6 +385,22 @@ import Layout from '../layouts/Layout.astro';
   import { mountSnake } from '../lib/games';
   import { onPage } from '../lib/page';
 
+  const sizeText = (bytes: number) => {
+    const mb = bytes / 1024 / 1024;
+    if (mb >= 1024) return `${(mb / 1024).toFixed(mb >= 10240 ? 0 : 2)} GB`;
+    return mb < 1 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${mb.toFixed(1)} MB`;
+  };
+  const cacheLimits = [
+    { label: '256 MB', value: 256 * 1024 * 1024 },
+    { label: '512 MB', value: 512 * 1024 * 1024 },
+    { label: '1 GB', value: 1024 * 1024 * 1024 },
+    { label: '2 GB', value: 2 * 1024 * 1024 * 1024 },
+    { label: '4 GB', value: 4 * 1024 * 1024 * 1024 },
+    { label: '8 GB', value: 8 * 1024 * 1024 * 1024 },
+    { label: '16 GB', value: 16 * 1024 * 1024 * 1024 },
+    { label: '32 GB', value: 32 * 1024 * 1024 * 1024 },
+    { label: 'Unlimited', value: 0 },
+  ];
   onPage('/settings', () => {
     const status = document.getElementById('theme-status')!;
     const modeGroup = document.getElementById('mode-group')!;
@@ -278,14 +422,30 @@ import Layout from '../layouts/Layout.astro';
     const fadeInput = document.getElementById('fade-input') as HTMLInputElement;
     const fadeLabel = document.getElementById('fade-label')!;
     const autoloadToggle = document.getElementById('autoload-toggle')!;
-    const cacheStatus = document.getElementById('cache-status')!;
+    const storageUsed = document.getElementById('storage-used')!;
+    const storageFree = document.getElementById('storage-free')!;
+    const storageBar = document.getElementById('storage-bar')!;
+    const audioSize = document.getElementById('audio-size')!;
+    const audioCount = document.getElementById('audio-count')!;
+    const audioBar = document.getElementById('audio-bar')!;
+    const artSize = document.getElementById('art-size')!;
+    const artCount = document.getElementById('art-count')!;
+    const artBar = document.getElementById('art-bar')!;
+    const storageStatus = document.getElementById('storage-status')!;
+    const autoCleanToggle = document.getElementById('auto-clean-toggle')!;
+    const autoCleanDays = document.getElementById('auto-clean-days') as HTMLInputElement;
+    const autoCleanDaysLabel = document.getElementById('auto-clean-days-label')!;
+    const autoCleanStatus = document.getElementById('auto-clean-status')!;
+    const cacheEnabledToggle = document.getElementById('cache-enabled-toggle')!;
+    const cacheLimit = document.getElementById('cache-limit') as HTMLInputElement;
+    const cacheLimitLabel = document.getElementById('cache-limit-label')!;
     const dataStatus = document.getElementById('data-status')!;
     const backupStatus = document.getElementById('backup-status')!;
     const qualityGroup = document.getElementById('quality-group')!;
     const artQualityGroup = document.getElementById('art-quality-group')!;
     const explicitToggle = document.getElementById('explicit-toggle')!;
     const visualizerToggle = document.getElementById('visualizer-toggle')!;
-    const smoothToggle = document.getElementById('smooth-toggle')!;
+    const perfGroup = document.getElementById('perf-group')!;
     const speedSlider = document.getElementById('speed-slider')!;
     const speedInput = document.getElementById('speed-input') as HTMLInputElement;
     const speedLabel = document.getElementById('speed-label')!;
@@ -303,6 +463,8 @@ import Layout from '../layouts/Layout.astro';
 
     let opts: ThemeOpts = loadOpts();
     let dyn = 90;
+    let storageBusy = false;
+    let autoDays = 30;
 
     const EQ_KEY = 'melissm.eq';
     const readEq = (): number[] => {
@@ -391,6 +553,14 @@ import Layout from '../layouts/Layout.astro';
       paintEq();
     };
 
+    const paintPerf = (mode: PerfMode) => {
+      perfGroup.dataset.value = mode;
+      perfGroup.querySelectorAll<HTMLButtonElement>('[data-perf]').forEach((b) =>
+        b.classList.toggle('on', b.dataset.perf === mode),
+      );
+      applyPerf(mode);
+    };
+
     const commit = async () => {
       saveOpts(opts);
       paint();
@@ -434,14 +604,54 @@ import Layout from '../layouts/Layout.astro';
       setCrossfade(fade);
       paint();
     });
-    const paintCache = async () => {
+    const paintAutoDays = () => {
+      autoCleanDaysLabel.textContent = `${autoDays} day${autoDays === 1 ? '' : 's'}`;
+      autoCleanDays.value = String(autoDays);
+      autoCleanDays.dispatchEvent(new Event('input'));
+    };
+    const paintCacheLimit = (index: number) => {
+      const safe = Math.max(0, Math.min(cacheLimits.length - 1, index));
+      cacheLimit.value = String(safe);
+      cacheLimitLabel.textContent = cacheLimits[safe].label;
+      cacheLimit.dispatchEvent(new Event('input'));
+      return cacheLimits[safe].value;
+    };
+    const paintStorage = (s: StorageStats) => {
+      const total = s.audio + s.art;
+      const pct = s.limit ? Math.min(100, (total / s.limit) * 100) : 0;
+      storageUsed.textContent = sizeText(total);
+      storageFree.textContent = s.limit ? `${sizeText(s.limit)} in total` : 'Unlimited';
+      storageBar.style.width = `${pct}%`;
+      audioSize.textContent = sizeText(s.audio);
+      artSize.textContent = sizeText(s.art);
+      audioCount.textContent = `${s.audio_count} song${s.audio_count === 1 ? '' : 's'}`;
+      artCount.textContent = `${s.art_count} cover${s.art_count === 1 ? '' : 's'}`;
+      audioBar.style.width = `${s.limit ? Math.min(100, (s.audio / s.limit) * 100) : 0}%`;
+      artBar.style.width = `${s.limit ? Math.min(100, (s.art / s.limit) * 100) : 0}%`;
+    };
+    const refreshStorage = async () => {
       try {
-        const bytes = await cacheInfo();
-        const mb = bytes / 1024 / 1024;
-        cacheStatus.textContent = `Cached songs take up ${mb < 1 ? `${Math.round(bytes / 1024)} KB` : `${mb.toFixed(1)} MB`}.`;
+        paintStorage(await storageStats());
       } catch {
-        cacheStatus.textContent = '';
+        storageStatus.textContent = 'Could not read storage.';
       }
+    };
+    const runStorage = async (action: () => Promise<StorageStats>, message: string) => {
+      if (storageBusy) return;
+      storageBusy = true;
+      try {
+        paintStorage(await action());
+        storageStatus.textContent = message;
+      } catch (error) {
+        storageStatus.textContent = `Could not finish: ${error}`;
+      } finally {
+        storageBusy = false;
+      }
+    };
+    const paintAutoCleanStatus = () => {
+      autoCleanStatus.textContent = autoCleanToggle.dataset.on === 'true'
+        ? `Checks every 30 minutes and keeps ${autoDays} days of music.`
+        : 'Auto clean is off.';
     };
     const settingsReady = getSettings().then((s) => {
       autoloadToggle.dataset.on = String(s.autoload !== '0');
@@ -449,7 +659,60 @@ import Layout from '../layouts/Layout.astro';
       lyrNetease.classList.toggle('on', s.lyr_netease !== '0');
       panelToggle.dataset.on = String(s.panel_close !== '0');
       visualizerToggle.dataset.on = String(s.visualizer !== '0');
-      smoothToggle.dataset.on = String(s.smooth === '1');
+      paintPerf(normalizePerf(s.perf));
+      cacheEnabledToggle.dataset.on = String(s.cache_enabled !== '0');
+      const rawLimit = s.cache_limit;
+      const limitIndex = rawLimit === undefined || rawLimit === ''
+        ? 3
+        : rawLimit === '0'
+          ? cacheLimits.length - 1
+          : cacheLimits.findIndex((item) => item.value === +rawLimit);
+      paintCacheLimit(limitIndex < 0 ? 3 : limitIndex);
+      autoCleanToggle.dataset.on = String(s.auto_clean === '1');
+      autoDays = Math.max(1, Math.min(365, +(s.auto_clean_days || 30)));
+      paintAutoDays();
+      paintAutoCleanStatus();
+    });
+    autoCleanDays.addEventListener('input', () => {
+      autoDays = Math.max(1, Math.min(365, +autoCleanDays.value));
+      autoCleanDaysLabel.textContent = `${autoDays} day${autoDays === 1 ? '' : 's'}`;
+    });
+    autoCleanDays.addEventListener('change', () => {
+      autoDays = Math.max(1, Math.min(365, +autoCleanDays.value));
+      if (autoCleanToggle.dataset.on === 'true') {
+        void setAutoClean(true, autoDays).catch(() => {});
+        paintAutoCleanStatus();
+      }
+    });
+    autoCleanToggle.addEventListener('click', () => {
+      const on = autoCleanToggle.dataset.on !== 'true';
+      autoCleanToggle.dataset.on = String(on);
+      void setAutoClean(on, autoDays).catch(() => {});
+      paintAutoCleanStatus();
+    });
+    document.getElementById('storage-refresh')!.addEventListener('click', () => void refreshStorage());
+    document.getElementById('clear-audio')!.addEventListener('click', async () => {
+      if (!(await confirmDialog('Remove every cached song? Cover art stays.'))) return;
+      await runStorage(storageClearAudio, 'Song cache cleared.');
+    });
+    document.getElementById('clear-art')!.addEventListener('click', async () => {
+      if (!(await confirmDialog('Remove every cached cover image?'))) return;
+      await runStorage(storageClearArt, 'Image cache cleared.');
+    });
+    document.getElementById('storage-optimize')!.addEventListener('click', async () => {
+      if (storageBusy) return;
+      storageBusy = true;
+      try {
+        const result = await storageOptimize();
+        paintStorage(result.stats);
+        storageStatus.textContent = result.removed
+          ? `Removed ${result.removed} song${result.removed === 1 ? '' : 's'} and freed ${sizeText(result.freed)}.`
+          : 'Nothing to clean up right now.';
+      } catch (error) {
+        storageStatus.textContent = `Could not optimize: ${error}`;
+      } finally {
+        storageBusy = false;
+      }
     });
     autoloadToggle.addEventListener('click', () => {
       const on = (autoloadToggle.dataset.on ?? 'true') !== 'true';
@@ -466,19 +729,32 @@ import Layout from '../layouts/Layout.astro';
       const on = (visualizerToggle.dataset.on ?? 'true') !== 'true';
       visualizerToggle.dataset.on = String(on);
       void setVisualizer(on);
-      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: on, smooth: smoothToggle.dataset.on === 'true' } }));
+      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: on } }));
     });
-    smoothToggle.addEventListener('click', () => {
-      const on = (smoothToggle.dataset.on ?? 'false') !== 'true';
-      smoothToggle.dataset.on = String(on);
-      void setSmooth(on);
-      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: visualizerToggle.dataset.on !== 'false', smooth: on } }));
+    chip(perfGroup, '[data-perf]', 'perf', (value) => {
+      const mode = normalizePerf(value);
+      paintPerf(mode);
+      void setPerf(mode);
     });
-    document.getElementById('clear-cache')!.addEventListener('click', async () => {
-      if (!(await confirmDialog('Remove all cached songs from this device?'))) return;
-      await clearCached();
-      void paintCache();
-      dataStatus.textContent = 'Cached songs cleared.';
+    cacheEnabledToggle.addEventListener('click', () => {
+      const on = cacheEnabledToggle.dataset.on !== 'true';
+      cacheEnabledToggle.dataset.on = String(on);
+      void setCacheEnabled(on);
+    });
+    cacheLimit.addEventListener('input', () => {
+      const item = cacheLimits[Math.max(0, Math.min(cacheLimits.length - 1, +cacheLimit.value))];
+      cacheLimitLabel.textContent = item.label;
+    });
+    cacheLimit.addEventListener('change', async () => {
+      const index = Math.max(0, Math.min(cacheLimits.length - 1, +cacheLimit.value));
+      const item = cacheLimits[index];
+      cacheLimitLabel.textContent = item.label;
+      try {
+        paintStorage(await setCacheLimit(item.value));
+        storageStatus.textContent = `Max cache size set to ${item.label}.`;
+      } catch (error) {
+        storageStatus.textContent = `Could not save cache size: ${error}`;
+      }
     });
     document.getElementById('backup-export')!.addEventListener('click', async () => {
       backupStatus.textContent = '';
@@ -708,11 +984,20 @@ import Layout from '../layouts/Layout.astro';
       autoloadToggle.dataset.on = 'true';
       panelToggle.dataset.on = 'true';
       visualizerToggle.dataset.on = 'true';
-      smoothToggle.dataset.on = 'false';
+      cacheEnabledToggle.dataset.on = 'true';
       explicitToggle.dataset.on = 'false';
       void setVisualizer(true);
-      void setSmooth(false);
-      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: true, smooth: false } }));
+      paintPerf('balanced');
+      void setPerf('balanced');
+      void setCacheEnabled(true);
+      void setCacheLimit(2 * 1024 * 1024 * 1024).then(paintStorage).catch(() => {});
+      paintCacheLimit(3);
+      autoCleanToggle.dataset.on = 'false';
+      autoDays = 30;
+      paintAutoDays();
+      paintAutoCleanStatus();
+      void setAutoClean(false, 30);
+      window.dispatchEvent(new CustomEvent('melissm:visualizer', { detail: { enabled: true } }));
       eq.forEach((g, i) => void setEq(i, g));
       paintLyrOffset();
       paint();
@@ -749,7 +1034,24 @@ import Layout from '../layouts/Layout.astro';
     paintLyrOffset();
     paint();
     void settingsReady.then(() => paint());
-    void paintCache();
+    void refreshStorage();
+    let unlistenStorage: (() => void)[] = [];
+    let storageClosed = false;
+    if (isTauri) {
+      void Promise.all([
+        listen('cache-changed', () => void refreshStorage()),
+        listen('cache-cleared', () => void refreshStorage()),
+      ]).then((fns) => {
+        if (storageClosed) fns.forEach((fn) => fn());
+        else unlistenStorage = fns;
+      }).catch(() => {});
+    }
+    const dropStorage = () => {
+      storageClosed = true;
+      unlistenStorage.forEach((fn) => fn());
+      unlistenStorage = [];
+    };
+    document.addEventListener('astro:before-swap', dropStorage, { once: true });
     void systemScale()
       .then((s) => {
         dyn = Math.round(Math.min(1.25, Math.max(0.5, s * 0.9)) * 100);

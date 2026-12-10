@@ -1,22 +1,24 @@
 import { listen } from '@tauri-apps/api/event';
 import { getSettings, isTauri, setVisualizerActive } from './api';
+import { normalizePerf, onPerf, readPerf, type PerfMode } from './perf';
 
-type Config = { enabled: boolean; smooth: boolean };
+type Config = { enabled: boolean };
 
 export function mountVisualizer(canvas: HTMLCanvasElement) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return { setOpen: (_open: boolean) => {} };
-  let config: Config = { enabled: true, smooth: false };
+  let config: Config = { enabled: true };
   let open = false;
   let active = false;
+  let perf: PerfMode = readPerf();
   let frame = 0;
+  let lastFrame = 0;
   let width = 0;
   let height = 0;
   let colors = ['#d0bcff', '#efb8c8'];
   let target = new Float32Array(48);
   let level = new Float32Array(48);
   let colorAt = 0;
-  let lastFrame = 0;
   let lastBand = 0;
   let ready = false;
 
@@ -104,49 +106,55 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   };
 
   const loop = (now: number) => {
-    if (!active) {
-      frame = 0;
-      return;
-    }
+    frame = 0;
+    if (!active || perf !== 'max') return;
     if (!lastFrame) lastFrame = now;
-    const elapsed = now - lastFrame;
-    if (elapsed >= (config.smooth ? 0 : 1000 / 60)) {
-      const dt = Math.min(0.05, elapsed / 1000);
-      lastFrame = now;
-      if (now - lastBand > 600) target.fill(0);
-      smooth(dt);
-      draw();
-    }
+    const dt = Math.min(0.05, (now - lastFrame) / 1000);
+    lastFrame = now;
+    smooth(dt);
+    draw();
     frame = requestAnimationFrame(loop);
   };
-
-  const start = () => {
+  const startLoop = () => {
     if (frame) return;
     lastFrame = 0;
-    lastBand = performance.now();
     frame = requestAnimationFrame(loop);
   };
-
-  const stop = () => {
-    cancelAnimationFrame(frame);
+  const stopLoop = () => {
+    if (frame) cancelAnimationFrame(frame);
     frame = 0;
-    ctx.clearRect(0, 0, width, height);
+    lastFrame = 0;
   };
-
   const sync = () => {
     const next = config.enabled && open && !document.hidden && !reduced.matches && isTauri;
-    if (next === active) return;
+    if (next === active) {
+      if (active && perf === 'max') startLoop();
+      else stopLoop();
+      return;
+    }
     active = next;
     void setVisualizerActive(active).catch(() => {});
     if (active) {
       resize();
       readColors();
-      draw();
-      start();
+      lastBand = performance.now();
+      if (perf === 'max') startLoop();
+      else draw();
     } else {
-      stop();
+      stopLoop();
+      ctx.clearRect(0, 0, width, height);
     }
   };
+  onPerf((mode) => {
+    if (mode === perf) return;
+    perf = mode;
+    if (!active) return;
+    if (mode === 'max') startLoop();
+    else {
+      stopLoop();
+      draw();
+    }
+  });
 
   if (isTauri) {
     void listen<number[]>('audio-spectrum', (event) => {
@@ -157,14 +165,21 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
         level = new Float32Array(values.length);
       }
       for (let i = 0; i < values.length; i++) target[i] = normalize(values[i]);
-      lastBand = performance.now();
+      const now = performance.now();
+      const dt = lastBand ? Math.min(0.05, (now - lastBand) / 1000) : 1 / 60;
+      lastBand = now;
+      if (perf !== 'max') {
+        smooth(dt);
+        draw();
+      }
     }).then(() => {
       ready = true;
       sync();
     });
     void getSettings()
       .then((s) => {
-        config = { enabled: s.visualizer !== '0', smooth: s.smooth === '1' };
+        config = { enabled: s.visualizer !== '0' };
+        perf = normalizePerf(s.perf);
         sync();
       })
       .catch(() => {});
@@ -172,7 +187,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
 
   window.addEventListener('melissm:visualizer', (event) => {
     const detail = (event as CustomEvent<Config>).detail;
-    config = { enabled: detail.enabled, smooth: detail.smooth };
+    config = { enabled: detail.enabled };
     sync();
   });
   document.addEventListener('visibilitychange', sync);

@@ -139,6 +139,7 @@
   import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom } from '../lib/api';
   import { artUrl, cachedArt, esc, fmt, hydrateArt } from '../lib/ui';
   import { mountVisualizer } from '../lib/visualizer';
+  import { normalizePerf, onPerf, readPerf, type PerfMode } from '../lib/perf';
   import { navigate } from 'astro:transitions/client';
 
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -148,7 +149,7 @@
   let waveFrame = 0;
   let waveOffset = 0;
   let waveAt = 0;
-  let smoothMotion = false;
+  let perf: PerfMode = readPerf();
   const paintWave = (now: number) => {
     if (!waveAt) waveAt = now;
     const dt = Math.min(120, now - waveAt);
@@ -175,7 +176,7 @@
       return;
     }
     waveArt.style.willChange = 'transform';
-    if (smoothMotion) {
+    if (perf === 'max') {
       if (waveTimer) {
         clearInterval(waveTimer);
         waveTimer = 0;
@@ -185,6 +186,10 @@
       const tick = (now: number) => {
         if (!waveArt.isConnected) {
           stopWave();
+          return;
+        }
+        if (perf !== 'max') {
+          waveFrame = 0;
           return;
         }
         paintWave(now);
@@ -205,8 +210,14 @@
         return;
       }
       paintWave(performance.now());
-    }, 80);
+    }, perf === 'battery' ? 33 : 80);
   };
+  onPerf((mode) => {
+    if (mode === perf) return;
+    perf = mode;
+    stopWave();
+    syncWave();
+  });
   document.addEventListener('visibilitychange', syncWave);
   const panel = $('lyrics-panel');
   const qPanel = $('queue-panel');
@@ -242,17 +253,15 @@
     void getSettings()
       .then((s) => {
         panelClose = s.panel_close !== '0';
-        smoothMotion = s.smooth === '1';
+        const mode = normalizePerf(s.perf);
+        if (mode !== perf) {
+          perf = mode;
+          stopWave();
+          syncWave();
+        }
       })
       .catch(() => {});
   window.addEventListener('melissm:panel-close', (e) => (panelClose = (e as CustomEvent<boolean>).detail));
-  window.addEventListener('melissm:visualizer', (e) => {
-    const next = (e as CustomEvent<{ smooth: boolean }>).detail.smooth;
-    if (next === smoothMotion) return;
-    smoothMotion = next;
-    stopWave();
-    syncWave();
-  });
 
   const polar = (fn: (a: number) => number, steps = 220) => {
     let d = '';

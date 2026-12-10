@@ -103,7 +103,7 @@ export function apply(colors: Record<string, string>, mode: ThemeMode, animate =
   const target = mode === 'auto' ? 'dark' : mode;
   document.documentElement.dataset.mode = target;
   cancelAnimationFrame(animId);
-  const animOn = animate && localStorage.getItem('melissm.anim') !== '0';
+  const animOn = animate && localStorage.getItem('melissm.anim') !== '0' && document.documentElement.dataset.perf !== 'battery';
   const hasLive = Object.keys(liveColors).length > 0;
   if (!animOn || !hasLive) {
     setVars(colors);

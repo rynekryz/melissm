@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-pub const MAX_AUDIO_CACHE: u64 = 2 * 1024 * 1024 * 1024;
+pub const DEFAULT_AUDIO_CACHE: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Cache {
@@ -36,6 +36,9 @@ fn clean_except(dir: &Path, keep: Option<&str>) {
 }
 
 fn trim_dir(dir: &Path, max: u64, keep: Option<&str>) -> Vec<String> {
+    if max == 0 {
+        return Vec::new();
+    }
     let Ok(rd) = fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -139,7 +142,7 @@ impl Cache {
         let _ = fs::remove_dir_all(work.join("art"));
         let _ = fs::create_dir_all(work.join("art"));
         let cache = Self { root, shm };
-        trim_dir(&cache.root.join("audio"), MAX_AUDIO_CACHE, None);
+        trim_dir(&cache.root.join("audio"), DEFAULT_AUDIO_CACHE, None);
         cache
     }
 
@@ -155,10 +158,14 @@ impl Cache {
         self.audio_path(id).is_file()
     }
 
-    pub fn store_audio(&self, id: &str, bytes: &[u8]) -> Result<Vec<String>, String> {
+    pub fn store_audio(&self, id: &str, bytes: &[u8], max: u64) -> Result<Vec<String>, String> {
         crypto::seal_file(&self.audio_path(id), bytes)?;
         let keep = format!("{id}.enc");
-        Ok(trim_dir(&self.root.join("audio"), MAX_AUDIO_CACHE, Some(&keep)))
+        Ok(trim_dir(&self.root.join("audio"), max, Some(&keep)))
+    }
+
+    pub fn trim_audio(&self, max: u64) -> Vec<String> {
+        trim_dir(&self.root.join("audio"), max, None)
     }
 
     pub fn remove(&self, id: &str) -> u64 {

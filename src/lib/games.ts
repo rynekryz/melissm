@@ -54,8 +54,18 @@ function makeCtx(canvas: HTMLCanvasElement) {
   const ROWS_ALL = Math.round(canvas.height / PITCH);
   const drawField = (p: { dot: string }) => {
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.globalAlpha = 0.09;
+    ctx.fillStyle = p.dot;
+    ctx.beginPath();
     for (let gx = 0; gx < COLS_ALL; gx++)
-      for (let gy = 0; gy < ROWS_ALL; gy++) paintDot(gx * PITCH + PITCH / 2, gy * PITCH + PITCH / 2, p.dot, 0.09);
+      for (let gy = 0; gy < ROWS_ALL; gy++) {
+        const px = gx * PITCH + PITCH / 2;
+        const py = gy * PITCH + PITCH / 2;
+        if (ctx.roundRect) ctx.roundRect(px - DOT / 2, py - DOT / 2, DOT, DOT, 3);
+        else ctx.rect(px - DOT / 2, py - DOT / 2, DOT, DOT);
+      }
+    ctx.fill();
+    ctx.globalAlpha = 1;
   };
   const block = (cx: number, cy: number, color: string, alpha: number) => {
     for (let i = 0; i < SUB; i++) for (let j = 0; j < SUB; j++) paintDot((cx + i / SUB) * CELL + PITCH / 2, (cy + j / SUB) * CELL + PITCH / 2, color, alpha);
@@ -83,6 +93,7 @@ export function mountSnake(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
   let raf = 0;
   let last = 0;
   let retryAt = 0;
+  let visible = false;
 
   const inGrid = (x: number, y: number) => x >= 0 && y >= 0 && x < COLS && y < ROWS;
   const occupied = (x: number, y: number) => snake.some((s) => s.x === x && s.y === y);
@@ -164,6 +175,8 @@ export function mountSnake(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
     snake.forEach((s, i) => block(s.x, s.y, p.primary, i === 0 ? 1 : Math.max(0.4, 1 - i * 0.03)));
   };
   const loop = (t: number) => {
+    raf = 0;
+    if (!visible) return;
     raf = requestAnimationFrame(loop);
     if (retryAt && t >= retryAt) {
       retryAt = 0;
@@ -174,6 +187,20 @@ export function mountSnake(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
     step();
     draw();
   };
+  const start = () => {
+    if (raf) return;
+    last = 0;
+    raf = requestAnimationFrame(loop);
+  };
+  const stopLoop = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    if (visible) start();
+    else stopLoop();
+  });
   const onKey = (e: KeyboardEvent) => {
     if (isTyping(e)) {
       if (playing) reset(true);
@@ -191,9 +218,10 @@ export function mountSnake(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
   document.addEventListener('keydown', onKey);
   const stopFit = fitSquare(canvas);
   reset(true);
-  raf = requestAnimationFrame(loop);
+  observer.observe(canvas);
   return () => {
-    cancelAnimationFrame(raf);
+    observer.disconnect();
+    stopLoop();
     stopFit();
     document.removeEventListener('keydown', onKey);
   };
@@ -215,6 +243,7 @@ export function mountShooter(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
   let raf = 0;
   let prev = 0;
   let retryAt = 0;
+  let visible = false;
   const held = new Set<string>();
 
   const reset = (auto: boolean) => {
@@ -296,6 +325,8 @@ export function mountShooter(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
     single(ship.x + 0.16, ship.y - 0.55, p.primary, 1);
   };
   const loop = (t: number) => {
+    raf = 0;
+    if (!visible) return;
     raf = requestAnimationFrame(loop);
     if (retryAt && t >= retryAt) {
       retryAt = 0;
@@ -306,6 +337,20 @@ export function mountShooter(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
     tick(t);
     draw();
   };
+  const startLoop = () => {
+    if (raf) return;
+    prev = 0;
+    raf = requestAnimationFrame(loop);
+  };
+  const stopLoop = () => {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0;
+  };
+  const observer = new IntersectionObserver(([entry]) => {
+    visible = entry.isIntersecting;
+    if (visible) startLoop();
+    else stopLoop();
+  });
   const onKey = (e: KeyboardEvent) => {
     if (isTyping(e)) {
       if (playing) reset(true);
@@ -325,9 +370,10 @@ export function mountShooter(canvas: HTMLCanvasElement, scoreEl: HTMLElement) {
   document.addEventListener('keyup', onKeyUp);
   const stopFit = fitSquare(canvas);
   reset(true);
-  raf = requestAnimationFrame(loop);
+  observer.observe(canvas);
   return () => {
-    cancelAnimationFrame(raf);
+    observer.disconnect();
+    stopLoop();
     stopFit();
     document.removeEventListener('keydown', onKey);
     document.removeEventListener('keyup', onKeyUp);

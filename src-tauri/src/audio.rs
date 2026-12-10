@@ -26,7 +26,48 @@ pub enum Cmd {
     Volume(f32),
     Fade(u32),
     Visible(bool),
-    Smooth(bool),
+    Perf(Perf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Perf {
+    Max,
+    Balanced,
+    Battery,
+}
+
+impl Perf {
+    pub fn parse(value: &str) -> Self {
+        match value {
+            "max" => Self::Max,
+            "battery" => Self::Battery,
+            _ => Self::Balanced,
+        }
+    }
+
+    fn spectrum_interval(self) -> u64 {
+        match self {
+            Self::Max => 50_000_000,
+            Self::Balanced => 200_000_000,
+            Self::Battery => 33_000_000,
+        }
+    }
+
+    fn poll_ms(self) -> u64 {
+        match self {
+            Self::Max => 16,
+            Self::Balanced => 200,
+            Self::Battery => 250,
+        }
+    }
+
+    fn status_ms(self) -> u64 {
+        match self {
+            Self::Max => 16,
+            Self::Balanced => 200,
+            Self::Battery => 250,
+        }
+    }
 }
 
 pub enum Event {
@@ -43,7 +84,7 @@ pub struct Initial {
     pub speed: f64,
     pub pitch: f64,
     pub eq: [f64; 10],
-    pub smooth: bool,
+    pub perf: Perf,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -229,12 +270,11 @@ fn run(
             f.eq.set_property(format!("band{band}").as_str(), init.eq[band].clamp(-24.0, 12.0));
         }
     }
-    let mut smooth = init.smooth;
-    let interval = if smooth { 16_000_000u64 } else { 200_000_000u64 };
+    let mut perf = init.perf;
     let post = spectrum.load(Ordering::Relaxed);
     for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
         if let Some(sp) = &f.spectrum {
-            sp.set_property("interval", interval);
+            sp.set_property("interval", perf.spectrum_interval());
             sp.set_property("post-messages", post);
         }
     }
@@ -256,7 +296,7 @@ fn run(
         } else if !visible {
             Duration::from_millis(1000)
         } else if chains[active].playbin.current_state() == State::Playing {
-            Duration::from_millis(if smooth { 4 } else { 200 })
+            Duration::from_millis(perf.poll_ms())
         } else {
             Duration::from_millis(500)
         };
@@ -350,12 +390,11 @@ fn run(
             Ok(Cmd::Visible(v)) => {
                 visible = v;
             }
-            Ok(Cmd::Smooth(v)) => {
-                smooth = v;
-                let interval = if v { 16_000_000u64 } else { 200_000_000u64 };
+            Ok(Cmd::Perf(v)) => {
+                perf = v;
                 for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
                     if let Some(sp) = &f.spectrum {
-                        sp.set_property("interval", interval);
+                        sp.set_property("interval", perf.spectrum_interval());
                     }
                 }
             }
@@ -470,8 +509,7 @@ fn run(
                     duration = d.seconds() as f64;
                 }
             }
-            let status_interval = if smooth { Duration::from_millis(4) } else { Duration::from_millis(200) };
-            if last_emit.elapsed() >= status_interval {
+            if last_emit.elapsed() >= Duration::from_millis(perf.status_ms()) {
                 last_emit = Instant::now();
                 let _ = app.emit("player-state", Status { playing, position, duration });
                 if let Some(f) = cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {

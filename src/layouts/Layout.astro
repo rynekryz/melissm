@@ -12,6 +12,93 @@ const path = Astro.url.pathname;
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>{title} · Melissm</title>
+    <script is:inline>
+      (() => {
+        const KEY = 'melissm.perf';
+        const read = () => {
+          const value = localStorage.getItem(KEY);
+          return value === 'max' || value === 'battery' ? value : 'balanced';
+        };
+        const native = window.requestAnimationFrame.bind(window);
+        const cancel = window.cancelAnimationFrame.bind(window);
+        const queue = new Map();
+        let seq = 0;
+        let scheduled = 0;
+        let timer = 0;
+        let busy = false;
+        let last = 0;
+        let mode = read();
+        let battery = mode === 'battery';
+        const paint = () => {
+          const root = document.documentElement;
+          root.dataset.perf = mode;
+          root.classList.toggle('battery-saver', battery);
+        };
+        paint();
+        const frame = (now) => {
+          scheduled = 0;
+          if (!battery || !queue.size) return;
+          if (last && now - last < 33) {
+            timer = window.setTimeout(() => {
+              timer = 0;
+              if (queue.size) frame(performance.now());
+            }, 33 - (now - last));
+            return;
+          }
+          last = now;
+          busy = true;
+          const work = [...queue.values()];
+          queue.clear();
+          for (const cb of work) {
+            try {
+              cb(now);
+            } catch (error) {
+              setTimeout(() => { throw error; });
+            }
+          }
+          busy = false;
+          if (battery && queue.size && !timer) {
+            timer = window.setTimeout(() => {
+              timer = 0;
+              if (queue.size) frame(performance.now());
+            }, Math.max(0, 33 - (performance.now() - last)));
+          }
+        };
+        window.requestAnimationFrame = (cb) => {
+          if (!battery) return native(cb);
+          seq += 1;
+          const id = -seq;
+          queue.set(id, cb);
+          if (!scheduled && !timer && !busy) scheduled = native(frame);
+          return id;
+        };
+        window.cancelAnimationFrame = (id) => {
+          if (id < 0) queue.delete(id);
+          else cancel(id);
+        };
+        window.__melissmPerf = {
+          setMode(next) {
+            mode = next === 'max' || next === 'battery' ? next : 'balanced';
+            const was = battery;
+            battery = mode === 'battery';
+            last = 0;
+            localStorage.setItem(KEY, mode);
+            paint();
+            if (was && !battery) {
+              if (scheduled) cancel(scheduled);
+              if (timer) clearTimeout(timer);
+              scheduled = 0;
+              timer = 0;
+              const work = [...queue.values()];
+              queue.clear();
+              for (const cb of work) native(cb);
+            } else if (!was && battery && queue.size && !scheduled && !timer && !busy) {
+              scheduled = native(frame);
+            }
+          },
+        };
+      })();
+    </script>
     <ClientRouter />
   </head>
   <body class="overflow-hidden">
@@ -25,12 +112,15 @@ const path = Astro.url.pathname;
     <script>
       import { invoke } from '@tauri-apps/api/core';
       import { navigate } from 'astro:transitions/client';
-      import { isTauri, networkOk } from '../lib/api';
+      import { getSettings, isTauri, networkOk } from '../lib/api';
+      import { applyPerf, normalizePerf, readPerf } from '../lib/perf';
       import { initTheme } from '../lib/theme';
       import { initLibrary } from '../lib/library';
       import { initCache } from '../lib/cache';
       import { toast } from '../lib/toast';
       import { initSliders, initSwipe } from '../lib/xui';
+      applyPerf(readPerf());
+      if (isTauri) void getSettings().then((s) => applyPerf(normalizePerf(s.perf))).catch(() => {});
       initTheme();
       void initLibrary().catch(() => {});
       void initCache().catch(() => {});
