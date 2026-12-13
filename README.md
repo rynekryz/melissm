@@ -9,13 +9,12 @@
 <img src="icons/icon.png" width="160" height="160" style="display: block; margin: 0 auto"/>
 <h1>Melissm</h1>
 <p>It plays music, literally. What else would it do?</p>
-<p>A music app for Arch Linux with streaming, synced lyrics, and a Material 3 Expressive UI that themes itself from your wallpaper.</p>
+<p>A music app for Linux with streaming, synced lyrics, and a Material 3 Expressive UI that themes itself from your wallpaper.</p>
 </div>
 <p align="center">
   <a href="https://github.com/rynekryz/melissm/stargazers"><img src="assets/badges/stars.svg" alt="GitHub stars" height="30"/></a>
   <a href="https://github.com/rynekryz/melissm/tags"><img src="assets/badges/release.svg" alt="Latest release" height="30"/></a>
   <a href="LICENSE"><img src="assets/badges/licencegplv3.svg" alt="Licence GPLv3"/></a>
-  <img src="assets/badges/arch.svg" alt="Arch"/>
   <img src="assets/badges/rust.svg" alt="Rust"/>
   <img src="assets/badges/astro.svg" alt="Astro"/>
 </p>
@@ -44,7 +43,7 @@
 - Tauri v2 + Rust backend, no Electron and no bundled Chromium, your RAM is safe here
 - Streams audio straight from YouTube Music, no video overhead, the GPU can chill
 - Live Material 3 Expressive theming from your wallpaper via Matugen, or any color you like
-- Caelestia scheme fallback when wallpaper extraction gives up
+- System palette fallback when wallpaper extraction gives up
 - MPRIS controls, so it shows up in your media widget with lyrics
 - Search, Home, Album, Artist, Playlist, Library and History
 - Native queue: play next, add to queue, reorder, radio, clear upcoming
@@ -59,7 +58,7 @@
 - Smooth pulse visualizer behind the full player, with Max smoothness, Balanced and Battery saver modes (that last one caps the whole app at 30 Hz)
 - Storage controls in Settings to see what is taking space, clear music or cover art, and auto clean old songs
 - Single instance, clicking again just focuses the window
-- Material Web Components + Tailwind CSS 4
+- Custom Material 3 styling + Tailwind CSS 4
 - Desktop entry and GTK app id so your launcher knows it exists
 - It plays music, literally
 - etc.
@@ -71,13 +70,13 @@
 ## Technical Stack
 
 - **Shell:** Astro with Tauri v2 (Rust)
-- **UI:** Material Web Components and Tailwind CSS 4
+- **UI:** Custom Material 3 styling and Tailwind CSS 4
 - **Playback:** GStreamer
 - **Database:** SQLite through rusqlite
 - **Network:** reqwest
 - **Theming:** Matugen
 - **Language:** TypeScript, Astro and Rust
-- **Build:** npm, Cargo and a PKGBUILD
+- **Build:** npm, Cargo, Tauri bundler and a PKGBUILD
 
 <div align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rynekryz/rynekryz/main/pixel-art/divider-sparkles-dark.svg"><img src="https://raw.githubusercontent.com/rynekryz/rynekryz/main/pixel-art/divider-sparkles-light.svg" width="100%" alt=""></picture>
@@ -85,9 +84,9 @@
 
 ## Building
 
-You'll need Arch Linux (or an Arch-based distro, you know who you are) and Git.
+You'll need Linux and Git. The releases page has Arch, Debian/Ubuntu, Fedora and AppImage packages for when you'd rather not compile.
 
-### From the PKGBUILD
+### From the PKGBUILD (Arch Linux)
 
 ```bash
 git clone https://github.com/rynekryz/melissm.git
@@ -97,14 +96,40 @@ makepkg -si
 
 ### From source
 
+On Arch Linux:
+
 ```bash
-sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg alsa-lib nodejs npm rust matugen gstreamer gst-plugins-good gst-plugins-bad gst-libav
+sudo pacman -S --needed webkit2gtk-4.1 base-devel curl wget file openssl appmenu-gtk-module libappindicator-gtk3 librsvg alsa-lib nodejs npm rust matugen gstreamer gst-plugins-good gst-plugins-bad gst-libav patchelf
 git clone https://github.com/rynekryz/melissm.git
 cd melissm
 npm install
 npm run tauri dev
 npm run tauri build
 ```
+
+On Debian/Ubuntu:
+
+```bash
+sudo apt install build-essential curl wget file libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libgstreamer1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav libasound2-dev nodejs npm rustc cargo patchelf
+git clone https://github.com/rynekryz/melissm.git
+cd melissm
+npm install
+npm run tauri dev
+npm run tauri build
+```
+
+On Fedora:
+
+```bash
+sudo dnf install gcc gcc-c++ make curl wget file openssl-devel webkit2gtk4.1-devel gtk3-devel libappindicator-gtk3-devel librsvg2-devel gstreamer1-devel gstreamer1-plugins-base gstreamer1-plugins-good gstreamer1-plugins-bad-free alsa-lib-devel nodejs npm rust cargo patchelf
+git clone https://github.com/rynekryz/melissm.git
+cd melissm
+npm install
+npm run tauri dev
+npm run tauri build
+```
+
+Matugen is optional. Install it if you want wallpaper theming, otherwise Melissm falls back to your system palette.
 
 <div align="center">
 <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/rynekryz/rynekryz/main/pixel-art/divider-wave-dark.svg"><img src="https://raw.githubusercontent.com/rynekryz/rynekryz/main/pixel-art/divider-wave-light.svg" width="100%" alt=""></picture>

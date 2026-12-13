@@ -38,6 +38,39 @@ const artPixels = (css: number) => {
 
 export const artUrl = (url: string, css = 168) => fit(url, artPixels(css));
 
+const ART_FALLBACK = `data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#8a8a8a" d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>',
+)}`;
+
+if (typeof document !== 'undefined') {
+  const playerArt = new Set(['p-art', 'fp-art-a', 'fp-art-b', 'lf-bg', 'fp-bg']);
+  document.addEventListener(
+    'error',
+    (event) => {
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement)) return;
+      if (playerArt.has(img.id)) {
+        if (img.id === 'p-art') {
+          img.style.display = 'none';
+          const fallback = document.getElementById('p-art-fallback');
+          if (fallback) fallback.style.display = '';
+        } else if (img.id === 'fp-art-a' || img.id === 'fp-art-b') {
+          if (img.style.opacity !== '0') {
+            const base = document.getElementById('fp-art-base');
+            if (base) base.style.opacity = '1';
+          }
+          img.style.opacity = '0';
+        } else {
+          img.style.opacity = '0';
+        }
+        return;
+      }
+      if (img.dataset.art && img.src !== ART_FALLBACK) img.src = ART_FALLBACK;
+    },
+    true,
+  );
+}
+
 export async function cachedArt(id: string) {
   const hits = await cachedArts([id]).catch(() => [] as [string, string][]);
   return hits[0]?.[1];

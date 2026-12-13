@@ -41,7 +41,15 @@ export const setCrossfade = (seconds: number) => invoke('set_crossfade', { secon
 export const setVisualizer = (enabled: boolean) => invoke('set_visualizer', { enabled });
 export const setPerf = (mode: PerfMode) => invoke('set_perf', { mode });
 export const setVisualizerActive = (active: boolean) => invoke('set_visualizer_active', { active });
-export const getSettings = () => invoke<Record<string, string>>('get_settings');
+let settingsInFlight: Promise<Record<string, string>> | null = null;
+export const getSettings = () => {
+  if (!settingsInFlight) {
+    settingsInFlight = invoke<Record<string, string>>('get_settings').finally(() => {
+      settingsInFlight = null;
+    });
+  }
+  return settingsInFlight;
+};
 export const cacheInfo = () => invoke<number>('cache_info');
 export const cachedTracks = () => invoke<Track[]>('cached_tracks');
 export const uncacheSong = (id: string) => invoke<number>('uncache_song', { id });

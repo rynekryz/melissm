@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Melissm",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "identifier": "dev.ryne.melissm",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -17,10 +17,55 @@
     "security": { "csp": null }
   },
   "bundle": {
-    "active": false,
-    "targets": [],
+    "active": true,
+    "targets": ["deb", "rpm", "appimage"],
     "icon": ["icons/icon.png"],
     "category": "Music",
-    "license": "GPL-3.0-or-later"
+    "license": "GPL-3.0-or-later",
+    "licenseFile": "../LICENSE",
+    "publisher": "Ryne",
+    "homepage": "https://github.com/rynekryz/melissm",
+    "shortDescription": "It plays music, literally.",
+    "longDescription": "A music app for Linux with streaming, synced lyrics, and a Material 3 Expressive UI that themes itself from your wallpaper.",
+    "linux": {
+      "deb": {
+        "depends": [
+          "librsvg2-2",
+          "libgstreamer1.0-0",
+          "gstreamer1.0-plugins-base",
+          "gstreamer1.0-plugins-good",
+          "gstreamer1.0-plugins-bad",
+          "gstreamer1.0-libav",
+          "gstreamer1.0-pulseaudio",
+          "xdg-utils"
+        ],
+        "recommends": ["matugen"],
+        "files": {
+          "/usr/share/doc/melissm/copyright": "../LICENSE"
+        }
+      },
+      "rpm": {
+        "depends": [
+          "webkit2gtk4.1",
+          "gtk3",
+          "libappindicator-gtk3",
+          "librsvg2",
+          "gstreamer1-plugins-base",
+          "gstreamer1-plugins-good",
+          "gstreamer1-plugins-bad-free",
+          "xdg-utils"
+        ],
+        "recommends": ["gstreamer1-libav", "matugen"],
+        "files": {
+          "/usr/share/licenses/melissm/LICENSE": "../LICENSE"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": true,
+        "files": {
+          "usr/share/licenses/melissm/LICENSE": "../LICENSE"
+        }
+      }
+    }
   }
 }

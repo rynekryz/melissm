@@ -10,7 +10,6 @@ Melissm is licensed under GPL-3.0-or-later. Full license texts ship in `public/l
 | [Astro](https://github.com/withastro/astro) | MIT | Frontend framework |
 | [GStreamer](https://gitlab.freedesktop.org/gstreamer/gstreamer) | LGPL-2.1 | Audio playback |
 | [Matugen](https://github.com/InioX/matugen) | GPL-2.0 | Wallpaper color extraction |
-| [Material Web](https://github.com/material-components/material-web) | Apache-2.0 | Material 3 tokens |
 | [Tailwind CSS](https://github.com/tailwindlabs/tailwindcss) | MIT | Styling |
 | [reqwest](https://github.com/seanmonstar/reqwest) | MIT / Apache-2.0 | HTTP client |
 | [Tokio](https://github.com/tokio-rs/tokio) | MIT | Async runtime |

@@ -568,7 +568,7 @@ import Layout from '../layouts/Layout.astro';
       const ok = await pushTheme(opts);
       status.textContent = ok
         ? 'Palette applied.'
-        : 'Matugen is not installed, falling back to the Caelestia scheme. Run: sudo pacman -S matugen';
+        : 'Matugen is not installed, falling back to the system palette. Install matugen to theme from your wallpaper.';
     };
 
     const chip = (el: HTMLElement, sel: string, attr: string, fn: (v: string) => void) => {

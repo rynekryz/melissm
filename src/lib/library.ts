@@ -39,9 +39,10 @@ export function initLibrary(): Promise<void> {
   if (!isTauri) return Promise.resolve();
   if (initPromise) return initPromise;
   initPromise = (async () => {
-    setLikes(await likesList());
-    history = await historyList();
-    playlists = await playlistsList();
+    const [nextLikes, nextHistory, nextPlaylists] = await Promise.all([likesList(), historyList(), playlistsList()]);
+    setLikes(nextLikes);
+    history = nextHistory;
+    playlists = nextPlaylists;
     if (!likes.length && !history.length) {
       const read = (key: string): Track[] => {
         try {

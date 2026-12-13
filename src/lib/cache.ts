@@ -20,8 +20,10 @@ export function initCache(): Promise<void> {
   init = (async () => {
     if (listening) return;
     listening = true;
-    await listen('cache-changed', () => emit());
-    await listen('cache-cleared', () => emit());
+    await Promise.all([
+      listen('cache-changed', () => emit()),
+      listen('cache-cleared', () => emit()),
+    ]);
   })().catch((error) => {
     init = null;
     listening = false;
