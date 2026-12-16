@@ -282,8 +282,7 @@ fn cache_track(
             .get(&url)
             .timeout(Duration::from_secs(120))
             .header(reqwest::header::ACCEPT, "*/*")
-            .header(reqwest::header::REFERER, "https://music.youtube.com/")
-            .header(reqwest::header::ORIGIN, "https://music.youtube.com");
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9");
         if !ua.is_empty() {
             req = req.header(reqwest::header::USER_AGENT, ua);
         }

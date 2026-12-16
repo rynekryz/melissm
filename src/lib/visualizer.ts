@@ -1,6 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
 import { getSettings, isTauri, setVisualizerActive } from './api';
 import { normalizePerf, onPerf, readPerf, type PerfMode } from './perf';
+import { subscribe } from './player';
 
 type Config = { enabled: boolean };
 
@@ -21,6 +22,8 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   let colorAt = 0;
   let lastBand = 0;
   let ready = false;
+  let playing = false;
+  let decaying = false;
 
   const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
 
@@ -107,13 +110,15 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
 
   const loop = (now: number) => {
     frame = 0;
-    if (!active || perf !== 'max') return;
+    if (!active || (perf !== 'max' && !decaying)) return;
     if (!lastFrame) lastFrame = now;
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
     smooth(dt);
     draw();
-    frame = requestAnimationFrame(loop);
+    if (perf === 'max') frame = requestAnimationFrame(loop);
+    else if (level.some((v) => v > 0)) frame = requestAnimationFrame(loop);
+    else decaying = false;
   };
   const startLoop = () => {
     if (frame) return;
@@ -128,7 +133,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   const sync = () => {
     const next = config.enabled && open && !document.hidden && !reduced.matches && isTauri;
     if (next === active) {
-      if (active && perf === 'max') startLoop();
+      if (active && (perf === 'max' || decaying)) startLoop();
       else stopLoop();
       return;
     }
@@ -138,7 +143,11 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
       resize();
       readColors();
       lastBand = performance.now();
-      if (perf === 'max') startLoop();
+      if (!playing) {
+        target.fill(0);
+        decaying = level.some((v) => v > 0);
+      }
+      if (perf === 'max' || decaying) startLoop();
       else draw();
     } else {
       stopLoop();
@@ -149,7 +158,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
     if (mode === perf) return;
     perf = mode;
     if (!active) return;
-    if (mode === 'max') startLoop();
+    if (mode === 'max' || decaying) startLoop();
     else {
       stopLoop();
       draw();
@@ -157,8 +166,17 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   });
 
   if (isTauri) {
+    subscribe((s) => {
+      if (s.playing === playing) return;
+      playing = s.playing;
+      if (playing) return;
+      target.fill(0);
+      lastBand = performance.now();
+      decaying = level.some((v) => v > 0);
+      if (active && decaying) startLoop();
+    });
     void listen<number[]>('audio-spectrum', (event) => {
-      if (!active) return;
+      if (!active || !playing) return;
       const values = event.payload;
       if (values.length !== target.length) {
         target = new Float32Array(values.length);
@@ -168,7 +186,9 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
       const now = performance.now();
       const dt = lastBand ? Math.min(0.05, (now - lastBand) / 1000) : 1 / 60;
       lastBand = now;
+      decaying = false;
       if (perf !== 'max') {
+        if (frame) stopLoop();
         smooth(dt);
         draw();
       }

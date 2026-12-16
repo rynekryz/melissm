@@ -8,9 +8,16 @@ use std::{
 };
 
 const BASE: &str = "https://music.youtube.com/youtubei/v1";
+const MUSIC_API: &str = "https://music.youtube.com/youtubei/v1";
+const MUSIC_ORIGIN: &str = "https://music.youtube.com";
+const MUSIC_REFERER: &str = "https://music.youtube.com/";
+const WWW_API: &str = "https://www.youtube.com/youtubei/v1";
+const WWW_ORIGIN: &str = "https://www.youtube.com";
+const WWW_REFERER: &str = "https://www.youtube.com/";
 const WEB_UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 const VISIONOS_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 const IOS_UA: &str = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)";
+const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
 const SONGS_FILTER: &str = "EgWKAQIIAWoKEAkQBRAKEAMQBA==";
 const PLAYLISTS_FILTER: &str = "EgeKAQQoAEABagoQBRAKEAMQBA==";
 const SEARCH_ALL: &str = "EhGKAQ4IARABGAEgASgAOAFAAUICCAE=";
@@ -166,6 +173,16 @@ struct Stream {
     duration: f64,
     ua: &'static str,
     at: Instant,
+}
+
+struct PlayerAttempt {
+    body: Value,
+    ua: &'static str,
+    api: &'static str,
+    origin: &'static str,
+    referer: &'static str,
+    client_id: &'static str,
+    client_version: &'static str,
 }
 
 pub struct Yt {
@@ -817,34 +834,115 @@ impl Yt {
         Ok(page)
     }
 
-    fn visionos_body(id: &str, visitor: &str) -> Value {
-        json!({
-            "context": { "client": {
-                "clientName": "VISIONOS", "clientVersion": "1.02",
-                "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
-                "userAgent": VISIONOS_UA, "osName": "visionOS", "osVersion": "26.5.23O471",
-                "visitorData": visitor, "hl": "en", "gl": "US"
-            }},
-            "videoId": id, "contentCheckOk": true, "racyCheckOk": true
-        })
-    }
-
-    fn stream_attempts(id: &str, visitor: &str) -> Vec<(Value, &'static str, bool)> {
+    fn stream_attempts(id: &str, visitor: &str) -> Vec<PlayerAttempt> {
         vec![
-            (Self::visionos_body(id, visitor), VISIONOS_UA, false),
-            (
-                json!({
+            PlayerAttempt {
+                body: json!({
                     "context": { "client": {
-                        "clientName": "IOS", "clientVersion": "20.10.4",
-                        "deviceMake": "Apple", "deviceModel": "iPhone16,2",
-                        "osName": "iPhone", "osVersion": "18.3.2.22D82", "hl": "en", "gl": "US"
+                        "clientName": "VISIONOS", "clientVersion": "1.02",
+                        "deviceMake": "Apple", "deviceModel": "RealityDevice17,1",
+                        "osName": "visionOS", "osVersion": "26.5.23O471",
+                        "visitorData": visitor, "hl": "en", "gl": "US"
                     }},
                     "videoId": id, "contentCheckOk": true, "racyCheckOk": true
                 }),
-                IOS_UA,
-                false,
-            ),
+                ua: VISIONOS_UA,
+                api: MUSIC_API,
+                origin: MUSIC_ORIGIN,
+                referer: MUSIC_REFERER,
+                client_id: "101",
+                client_version: "1.02",
+            },
+            PlayerAttempt {
+                body: json!({
+                    "context": { "client": {
+                        "clientName": "IOS", "clientVersion": "20.10.4",
+                        "deviceMake": "Apple", "deviceModel": "iPhone16,2",
+                        "osName": "iPhone", "osVersion": "18.3.2.22D82",
+                        "userAgent": IOS_UA, "visitorData": visitor, "hl": "en", "gl": "US"
+                    }},
+                    "videoId": id, "contentCheckOk": true, "racyCheckOk": true
+                }),
+                ua: IOS_UA,
+                api: WWW_API,
+                origin: WWW_ORIGIN,
+                referer: WWW_REFERER,
+                client_id: "5",
+                client_version: "20.10.4",
+            },
+            PlayerAttempt {
+                body: json!({
+                    "context": { "client": {
+                        "clientName": "ANDROID_VR", "clientVersion": "1.65.10",
+                        "deviceMake": "Oculus", "deviceModel": "Quest 3",
+                        "osName": "Android", "osVersion": "12L", "androidSdkVersion": 32,
+                        "userAgent": ANDROID_VR_UA, "visitorData": visitor, "hl": "en", "gl": "US"
+                    }},
+                    "videoId": id, "contentCheckOk": true, "racyCheckOk": true
+                }),
+                ua: ANDROID_VR_UA,
+                api: MUSIC_API,
+                origin: MUSIC_ORIGIN,
+                referer: MUSIC_REFERER,
+                client_id: "28",
+                client_version: "1.65.10",
+            },
         ]
+    }
+
+    async fn player(&self, attempt: &PlayerAttempt, visitor: &str) -> Result<Value, String> {
+        let mut req = self
+            .http
+            .post(format!("{}/player?prettyPrint=false", attempt.api))
+            .header(header::USER_AGENT, attempt.ua)
+            .header("X-Goog-Api-Format-Version", "1")
+            .header("X-YouTube-Client-Name", attempt.client_id)
+            .header("X-YouTube-Client-Version", attempt.client_version)
+            .header(header::ORIGIN, attempt.origin)
+            .header("X-Origin", attempt.origin)
+            .header(header::REFERER, attempt.referer)
+            .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .json(&attempt.body);
+        if !visitor.is_empty() {
+            req = req.header("X-Goog-Visitor-Id", visitor);
+        }
+        req.send().await.map_err(err)?.error_for_status().map_err(err)?.json().await.map_err(err)
+    }
+
+    async fn media_ok(&self, url: &str, ua: &str, len: u64) -> bool {
+        if !self.range_ok(url, ua, "bytes=0-1").await {
+            return false;
+        }
+        if len > 2 && !self.range_ok(url, ua, &format!("bytes={}-{}", len - 2, len - 1)).await {
+            return false;
+        }
+        true
+    }
+
+    async fn range_ok(&self, url: &str, ua: &str, range: &str) -> bool {
+        let Ok(res) = self
+            .http
+            .get(url)
+            .header(header::USER_AGENT, ua)
+            .header(header::ACCEPT, "*/*")
+            .header(header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .header(header::RANGE, range)
+            .send()
+            .await
+        else {
+            return false;
+        };
+        let ok = res.status().is_success();
+        let _ = res.bytes().await;
+        ok
+    }
+
+    async fn fresh_visitor(&self, id: &str) -> String {
+        let visitor = extract_visitor(&self.watch_page(id).await.unwrap_or_default());
+        if !visitor.is_empty() {
+            *self.visitor.lock().unwrap_or_else(|e| e.into_inner()) = Some((visitor.clone(), Instant::now()));
+        }
+        visitor
     }
 
     pub async fn resolve_stream(&self, id: &str, quality: &str) -> Result<(String, f64, &'static str), String> {
@@ -858,54 +956,64 @@ impl Yt {
             }
             cache.remove(&key);
         }
-        let visitor = {
+        let mut visitor = {
             let cached = self.visitor.lock().unwrap_or_else(|e| e.into_inner()).clone();
             match cached {
                 Some((v, at)) if at.elapsed() < VISITOR_TTL => v,
-                _ => {
-                    let v = extract_visitor(&self.watch_page(id).await.unwrap_or_default());
-                    if !v.is_empty() {
-                        *self.visitor.lock().unwrap_or_else(|e| e.into_inner()) = Some((v.clone(), Instant::now()));
-                    }
-                    v
-                }
+                _ => self.fresh_visitor(id).await,
             }
         };
-
-        for (body, ua, web) in Self::stream_attempts(id, &visitor) {
-            let Ok(v) = self.post("player", body, ua, web).await else { continue };
-            if v.pointer("/playabilityStatus/status").and_then(Value::as_str) != Some("OK") {
-                continue;
+        for pass in 0..2 {
+            if pass == 1 {
+                let refreshed = self.fresh_visitor(id).await;
+                if refreshed.is_empty() || refreshed == visitor {
+                    break;
+                }
+                visitor = refreshed;
             }
-            let duration = v
-                .pointer("/videoDetails/lengthSeconds")
-                .and_then(Value::as_str)
-                .and_then(|s| s.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let formats = v.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
-            let audio: Vec<&Value> = formats
-                .map(|a| {
-                    a.iter()
-                        .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/")) && f["url"].is_string())
-                        .collect()
-                })
-                .unwrap_or_default();
-            let pick = match quality {
-                "low" => audio.iter().copied().min_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
-                "high" => audio
-                    .iter()
-                    .copied()
-                    .filter(|f| f["bitrate"].as_u64().unwrap_or(0) <= 192_000)
-                    .max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
-                "auto" => audio.iter().copied().max_by_key(|f| {
-                    let opus = f["mimeType"].as_str().is_some_and(|m| m.contains("opus"));
-                    (opus, f["bitrate"].as_u64().unwrap_or(0))
-                }),
-                _ => audio.iter().copied().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
-            };
-            let pick = pick.or_else(|| audio.iter().copied().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)));
-            if let Some(f) = pick.and_then(|f| f["url"].as_str()) {
-                let url = f.to_string();
+            for attempt in Self::stream_attempts(id, &visitor) {
+                let Ok(v) = self.player(&attempt, &visitor).await else { continue };
+                if v.pointer("/playabilityStatus/status").and_then(Value::as_str) != Some("OK") {
+                    continue;
+                }
+                let duration = v
+                    .pointer("/videoDetails/lengthSeconds")
+                    .and_then(Value::as_str)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .unwrap_or(0.0);
+                let formats = v.pointer("/streamingData/adaptiveFormats").and_then(Value::as_array);
+                let audio: Vec<&Value> = formats
+                    .map(|a| {
+                        a.iter()
+                            .filter(|f| f["mimeType"].as_str().is_some_and(|m| m.starts_with("audio/")) && f["url"].is_string())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let pick = match quality {
+                    "low" => audio.iter().copied().min_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
+                    "high" => audio
+                        .iter()
+                        .copied()
+                        .filter(|f| f["bitrate"].as_u64().unwrap_or(0) <= 192_000)
+                        .max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
+                    "auto" => audio.iter().copied().max_by_key(|f| {
+                        let opus = f["mimeType"].as_str().is_some_and(|m| m.contains("opus"));
+                        (opus, f["bitrate"].as_u64().unwrap_or(0))
+                    }),
+                    _ => audio.iter().copied().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
+                };
+                let pick = pick.or_else(|| audio.iter().copied().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)));
+                let Some(f) = pick else { continue };
+                let Some(url) = f["url"].as_str() else { continue };
+                let len = f["contentLength"]
+                    .as_u64()
+                    .or_else(|| f["contentLength"].as_str().and_then(|s| s.parse().ok()))
+                    .unwrap_or(0);
+                if !self.media_ok(url, attempt.ua, len).await {
+                    continue;
+                }
+                let url = url.to_string();
+                let ua = attempt.ua;
                 let mut cache = self.streams.lock().unwrap_or_else(|e| e.into_inner());
                 cache.retain(|_, s| s.at.elapsed() < STREAM_TTL);
                 if cache.len() >= 64 {
