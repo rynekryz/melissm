@@ -196,15 +196,27 @@ import Layout from '../layouts/Layout.astro';
         </div>
       ))}
     </div>
+    <p class="mb-3 mt-6 text-sm text-on-surface-variant">Reverb</p>
+    <div class="flex flex-wrap items-center gap-4">
+      <span class="ms text-on-surface-variant">waves</span>
+      <div id="reverb-slider" class="xslider w-64 max-w-full">
+        <input id="reverb-input" type="range" min="0" max="100" step="1" aria-label="Reverb" />
+        <div class="xtrack"></div>
+        <div class="xfill"></div>
+        <div class="xhandle"></div>
+      </div>
+      <span id="reverb-label" class="w-14 text-sm tabular-nums text-on-surface-variant">Off</span>
+    </div>
   </section>
 
   <section class="mb-6 max-w-3xl rounded-[28px] bg-surface-container p-6">
     <h2 class="mb-1 text-xl font-medium">Lyrics</h2>
-    <p class="mb-4 text-sm text-on-surface-variant">LRCLIB has word-by-word timing when available, NetEase is the fallback. Offset shifts every line.</p>
+    <p class="mb-4 text-sm text-on-surface-variant">LRCLIB has word-by-word timing when available, Lastwave Lyrics is the fallback. Offset shifts every line.</p>
     <div class="mb-6 flex flex-wrap gap-2" id="lyr-providers">
       <button id="lyr-lrclib" class="chip">LRCLIB</button>
-      <button id="lyr-netease" class="chip">NetEase</button>
+      <button id="lyr-lastwave" class="chip">Lastwave Lyrics</button>
     </div>
+    <p class="mb-5 text-xs text-on-surface-variant">Lastwave lyrics come from <a href="https://clashgram.org" target="_blank" rel="noreferrer" data-lastwave-link class="text-primary underline">Lastwave Lyrics</a>.</p>
     <div class="flex flex-wrap items-center gap-4">
       <span class="ms text-on-surface-variant">hourglass_empty</span>
       <div id="lyr-offset-slider" class="xslider w-64 max-w-full">
@@ -324,6 +336,13 @@ import Layout from '../layouts/Layout.astro';
       </div>
       <button id="autoload-toggle" class="switch" data-on="true"><span class="knob"></span></button>
     </div>
+    <div class="mt-6 flex items-center justify-between">
+      <div>
+        <p class="font-medium">Restore queue</p>
+        <p class="text-sm text-on-surface-variant">Pick up where you left off, paused at the same spot.</p>
+      </div>
+      <button id="restore-toggle" class="switch" data-on="true"><span class="knob"></span></button>
+    </div>
     <div class="mt-6 rounded-2xl bg-surface-container-high p-5">
       <p class="font-medium">Backup</p>
       <p class="text-sm text-on-surface-variant">Save your likes, playlists, history, lyrics and settings. Cached songs stay on this device.</p>
@@ -376,7 +395,7 @@ import Layout from '../layouts/Layout.astro';
 <script>
   import { listen } from '@tauri-apps/api/event';
   import { loadOpts, saveOpts, pushTheme, applyScaleSoon, type ThemeOpts } from '../lib/theme';
-  import { getSettings, isTauri, lyricsSetOffset, lyricsSetProvider, setAutoClean, setAutoload, setCacheEnabled, setCacheLimit, setHideExplicit, setPanelClose, setPerf, setSpeed, setPitch, setEq, setVisualizer, storageClearArt, storageClearAudio, storageOptimize, storageStats, systemScale, type StorageStats } from '../lib/api';
+  import { getSettings, isTauri, lyricsSetOffset, lyricsSetProvider, openExternal, setAutoClean, setAutoload, setCacheEnabled, setCacheLimit, setHideExplicit, setPanelClose, setPerf, setRestoreQueue, setReverb, setSpeed, setPitch, setEq, setVisualizer, storageClearArt, storageClearAudio, storageOptimize, storageStats, systemScale, type StorageStats } from '../lib/api';
   import { applyPerf, normalizePerf, type PerfMode } from '../lib/perf';
   import { exportBackup, restoreBackup } from '../lib/backup';
   import { getQuality, getVolume, setVolume, setQuality, setCrossfade, type Quality } from '../lib/player';
@@ -422,6 +441,10 @@ import Layout from '../layouts/Layout.astro';
     const fadeInput = document.getElementById('fade-input') as HTMLInputElement;
     const fadeLabel = document.getElementById('fade-label')!;
     const autoloadToggle = document.getElementById('autoload-toggle')!;
+    const restoreToggle = document.getElementById('restore-toggle')!;
+    const reverbSlider = document.getElementById('reverb-slider')!;
+    const reverbInput = document.getElementById('reverb-input') as HTMLInputElement;
+    const reverbLabel = document.getElementById('reverb-label')!;
     const storageUsed = document.getElementById('storage-used')!;
     const storageFree = document.getElementById('storage-free')!;
     const storageBar = document.getElementById('storage-bar')!;
@@ -455,7 +478,7 @@ import Layout from '../layouts/Layout.astro';
     const eqBands = document.getElementById('eq-bands')!;
     const eqPresets = document.getElementById('eq-presets')!;
     const lyrLrclib = document.getElementById('lyr-lrclib')!;
-    const lyrNetease = document.getElementById('lyr-netease')!;
+    const lyrLastwave = document.getElementById('lyr-lastwave')!;
     const lyrOffsetSlider = document.getElementById('lyr-offset-slider')!;
     const lyrOffsetInput = document.getElementById('lyr-offset-input') as HTMLInputElement;
     const lyrOffsetLabel = document.getElementById('lyr-offset-label')!;
@@ -550,6 +573,12 @@ import Layout from '../layouts/Layout.astro';
       pitchSlider.style.setProperty('--p-num', String((pitch + 12) / 24));
       pitchSlider.dataset.at = pitch <= -12 ? 'start' : pitch >= 12 ? 'end' : 'mid';
       pitchLabel.textContent = pitch === 0 ? '0 st' : `${pitch > 0 ? '+' : ''}${pitch} st`;
+      const reverb = Math.max(0, Math.min(100, parseInt(localStorage.getItem('melissm.reverb') ?? '0', 10) || 0));
+      reverbInput.value = String(reverb);
+      reverbSlider.style.setProperty('--p', `${reverb}%`);
+      reverbSlider.style.setProperty('--p-num', String(reverb / 100));
+      reverbSlider.dataset.at = reverb === 0 ? 'start' : reverb >= 100 ? 'end' : 'mid';
+      reverbLabel.textContent = reverb === 0 ? 'Off' : `${reverb}%`;
       paintEq();
     };
 
@@ -655,8 +684,9 @@ import Layout from '../layouts/Layout.astro';
     };
     const settingsReady = getSettings().then((s) => {
       autoloadToggle.dataset.on = String(s.autoload !== '0');
+      restoreToggle.dataset.on = String(s.restore_queue !== '0');
       lyrLrclib.classList.toggle('on', s.lyr_lrclib !== '0');
-      lyrNetease.classList.toggle('on', s.lyr_netease !== '0');
+      lyrLastwave.classList.toggle('on', s.lyr_lastwave !== '0');
       panelToggle.dataset.on = String(s.panel_close !== '0');
       visualizerToggle.dataset.on = String(s.visualizer !== '0');
       paintPerf(normalizePerf(s.perf));
@@ -718,6 +748,11 @@ import Layout from '../layouts/Layout.astro';
       const on = (autoloadToggle.dataset.on ?? 'true') !== 'true';
       autoloadToggle.dataset.on = String(on);
       void setAutoload(on);
+    });
+    restoreToggle.addEventListener('click', () => {
+      const on = (restoreToggle.dataset.on ?? 'true') !== 'true';
+      restoreToggle.dataset.on = String(on);
+      void setRestoreQueue(on);
     });
     panelToggle.addEventListener('click', () => {
       const on = (panelToggle.dataset.on ?? 'true') !== 'true';
@@ -900,6 +935,12 @@ import Layout from '../layouts/Layout.astro';
       void setPitch(1);
       paint();
     });
+    reverbInput.addEventListener('input', () => {
+      const value = +reverbInput.value;
+      localStorage.setItem('melissm.reverb', String(value));
+      void setReverb(value / 100);
+      paint();
+    });
     let eqRaf = 0;
     const pendingEq = new Map<number, number>();
     const sendEq = (band: number, gain: number) => {
@@ -956,6 +997,7 @@ import Layout from '../layouts/Layout.astro';
       localStorage.removeItem('melissm.speed');
       localStorage.removeItem('melissm.pitch');
       localStorage.removeItem('melissm.crossfade');
+      localStorage.removeItem('melissm.reverb');
       localStorage.removeItem('melissm.anim');
       localStorage.removeItem('melissm.art');
       localStorage.removeItem('melissm.explicit');
@@ -972,14 +1014,17 @@ import Layout from '../layouts/Layout.astro';
       setCrossfade(0);
       void setSpeed(1);
       void setPitch(1);
+      void setReverb(0);
       void setVolume(1);
       volInput.value = '100';
       volLabel.textContent = '100';
       void lyricsSetProvider('lrclib', true);
-      void lyricsSetProvider('netease', true);
+      void lyricsSetProvider('lastwave', true);
       lyrLrclib.classList.add('on');
-      lyrNetease.classList.add('on');
+      lyrLastwave.classList.add('on');
       void setAutoload(true);
+      void setRestoreQueue(true);
+      restoreToggle.dataset.on = 'true';
       void setPanelClose(true);
       autoloadToggle.dataset.on = 'true';
       panelToggle.dataset.on = 'true';
@@ -1026,10 +1071,17 @@ import Layout from '../layouts/Layout.astro';
       lyrLrclib.classList.toggle('on', on);
       void lyricsSetProvider('lrclib', on);
     });
-    lyrNetease.addEventListener('click', () => {
-      const on = !lyrNetease.classList.contains('on');
-      lyrNetease.classList.toggle('on', on);
-      void lyricsSetProvider('netease', on);
+    lyrLastwave.addEventListener('click', () => {
+      const on = !lyrLastwave.classList.contains('on');
+      lyrLastwave.classList.toggle('on', on);
+      void lyricsSetProvider('lastwave', on);
+    });
+    document.querySelectorAll<HTMLElement>('[data-lastwave-link]').forEach((a) => {
+      a.addEventListener('click', (e) => {
+        if (!isTauri) return;
+        e.preventDefault();
+        void openExternal('https://clashgram.org');
+      });
     });
     paintLyrOffset();
     paint();

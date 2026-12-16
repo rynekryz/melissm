@@ -25,6 +25,7 @@ pub enum Cmd {
     Seek(f64),
     Volume(f32),
     Fade(u32),
+    SleepFade(f64),
     Visible(bool),
     Perf(Perf),
 }
@@ -84,6 +85,7 @@ pub struct Initial {
     pub speed: f64,
     pub pitch: f64,
     pub eq: [f64; 10],
+    pub reverb: f64,
     pub perf: Perf,
 }
 
@@ -99,16 +101,27 @@ pub struct Filter {
     pub chain: gstreamer::Element,
     pub pitch: gstreamer::Element,
     pub eq: gstreamer::Element,
+    pub reverb: Option<gstreamer::Element>,
     pub spectrum: Option<gstreamer::Element>,
 }
 
 fn build_filter() -> Result<Filter, gstreamer::glib::BoolError> {
     let pitch = ElementFactory::make("pitch").name("melissm_pitch").build()?;
     let eq = ElementFactory::make("equalizer-10bands").name("melissm_eq").build()?;
+    let reverb = ElementFactory::make("freeverb").name("melissm_reverb").build().ok();
     let spectrum = ElementFactory::make("spectrum").name("melissm_spectrum").build().ok();
     let bin = gstreamer::Bin::default();
     bin.add_many([&pitch, &eq])?;
     pitch.link(&eq)?;
+    let mut tail = eq.clone();
+    if let Some(rv) = &reverb {
+        rv.set_property("room-size", 0.5f32);
+        rv.set_property("damping", 0.5f32);
+        rv.set_property("level", 0.0f32);
+        bin.add(rv)?;
+        tail.link(rv)?;
+        tail = rv.clone();
+    }
     if let Some(sp) = &spectrum {
         sp.set_property("bands", 48u32);
         sp.set_property("interval", 200_000_000u64);
@@ -116,19 +129,18 @@ fn build_filter() -> Result<Filter, gstreamer::glib::BoolError> {
         sp.set_property("message-magnitude", true);
         sp.set_property("post-messages", false);
         bin.add(sp)?;
-        eq.link(sp)?;
+        tail.link(sp)?;
+        tail = sp.clone();
     }
     let sink = pitch
         .static_pad("sink")
         .ok_or_else(|| gstreamer::glib::bool_error!("pitch has no sink pad"))?;
-    let src = match &spectrum {
-        Some(sp) => sp.static_pad("src"),
-        None => eq.static_pad("src"),
-    }
-    .ok_or_else(|| gstreamer::glib::bool_error!("filter has no src pad"))?;
+    let src = tail
+        .static_pad("src")
+        .ok_or_else(|| gstreamer::glib::bool_error!("filter has no src pad"))?;
     bin.add_pad(&gstreamer::GhostPad::with_target(&sink)?)?;
     bin.add_pad(&gstreamer::GhostPad::with_target(&src)?)?;
-    Ok(Filter { chain: bin.upcast(), pitch, eq, spectrum })
+    Ok(Filter { chain: bin.upcast(), pitch, eq, reverb, spectrum })
 }
 
 struct Chain {
@@ -230,6 +242,15 @@ impl Player {
         }
     }
 
+    pub fn set_reverb(&self, value: f64) {
+        let level = value.clamp(0.0, 1.0) as f32;
+        for f in self.filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            if let Some(rv) = &f.reverb {
+                rv.set_property("level", level);
+            }
+        }
+    }
+
     pub fn set_spectrum_active(&self, active: bool) {
         self.spectrum.store(active, Ordering::Relaxed);
         for f in self.filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -270,6 +291,12 @@ fn run(
             f.eq.set_property(format!("band{band}").as_str(), init.eq[band].clamp(-24.0, 12.0));
         }
     }
+    let reverb = init.reverb.clamp(0.0, 1.0) as f32;
+    for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        if let Some(rv) = &f.reverb {
+            rv.set_property("level", reverb);
+        }
+    }
     let mut perf = init.perf;
     let post = spectrum.load(Ordering::Relaxed);
     for f in filters.lock().unwrap_or_else(|e| e.into_inner()).iter() {
@@ -283,6 +310,8 @@ fn run(
     let mut fade_secs = 0.0f64;
     let mut fading = false;
     let mut fade_pos = 0.0f64;
+    let mut sleep_fade: Option<(f64, f64)> = None;
+    let mut sleep_scale = 1.0f64;
     let mut duration = 0.0f64;
     let mut visible = true;
     let mut last_tick = Instant::now();
@@ -307,7 +336,7 @@ fn run(
                 active = 0;
                 chains[0].set_uri(&url, &ua, 0);
                 chains[0].gain = 1.0;
-                chains[0].apply_volume(volume);
+                chains[0].apply_volume(volume * sleep_scale);
                 let _ = chains[0].playbin.set_state(State::Playing);
                 duration = dur.max(0.0);
                 fading = false;
@@ -323,7 +352,7 @@ fn run(
                     chains[other].stop();
                     chains[other].set_uri(&url, &ua, tag);
                     chains[other].gain = 1.0;
-                    chains[other].apply_volume(volume);
+                    chains[other].apply_volume(volume * sleep_scale);
                     chains[other].filter.pitch.set_property("tempo", speed.lock().unwrap_or_else(|e| e.into_inner()).clamp(0.5, 2.0) as f32);
                     let _ = chains[other].playbin.set_state(State::Paused);
                 }
@@ -381,11 +410,21 @@ fn run(
             }
             Ok(Cmd::Volume(v)) => {
                 volume = f64::from(v.clamp(0.0, 1.0));
-                chains[0].apply_volume(volume);
-                chains[1].apply_volume(volume);
+                chains[0].apply_volume(volume * sleep_scale);
+                chains[1].apply_volume(volume * sleep_scale);
             }
             Ok(Cmd::Fade(s)) => {
                 fade_secs = f64::from(s);
+            }
+            Ok(Cmd::SleepFade(s)) => {
+                if s <= 0.0 {
+                    sleep_fade = None;
+                    sleep_scale = 1.0;
+                    chains[0].apply_volume(volume);
+                    chains[1].apply_volume(volume);
+                } else {
+                    sleep_fade = Some((0.0, s));
+                }
             }
             Ok(Cmd::Visible(v)) => {
                 visible = v;
@@ -412,7 +451,7 @@ fn run(
                 if let Some(pos) = a.playbin.query_position::<ClockTime>() {
                     let pos = pos.seconds() as f64;
                     if pos >= 1.0 && pos >= duration - fade {
-                        b.apply_volume(volume);
+                        b.apply_volume(volume * sleep_scale);
                         let _ = b.playbin.set_state(State::Playing);
                         fading = true;
                         fade_pos = 0.0;
@@ -420,13 +459,34 @@ fn run(
                 }
             }
         }
+        if let Some((pos, dur)) = sleep_fade {
+            let next = pos + dt;
+            if next >= dur {
+                sleep_fade = None;
+                if chains[0].playbin.current_state() >= State::Paused {
+                    let _ = chains[0].playbin.set_state(State::Paused);
+                }
+                if chains[1].playbin.current_state() >= State::Paused {
+                    let _ = chains[1].playbin.set_state(State::Paused);
+                }
+                sleep_scale = 1.0;
+                chains[0].apply_volume(volume);
+                chains[1].apply_volume(volume);
+                let _ = app.emit("sleep-finished", ());
+            } else {
+                sleep_fade = Some((next, dur));
+                sleep_scale = (1.0 - next / dur).clamp(0.0, 1.0);
+                chains[0].apply_volume(volume * sleep_scale);
+                chains[1].apply_volume(volume * sleep_scale);
+            }
+        }
         if fading {
             fade_pos += dt;
             let k = (fade_pos / fade).min(1.0);
             chains[active].gain = 1.0 - k;
-            chains[active].apply_volume(volume);
+            chains[active].apply_volume(volume * sleep_scale);
             chains[1 - active].gain = k;
-            chains[1 - active].apply_volume(volume);
+            chains[1 - active].apply_volume(volume * sleep_scale);
         }
 
         use gstreamer::MessageView;
@@ -470,7 +530,7 @@ fn run(
                         if chains[other].prepared {
                             let tag = chains[other].tag;
                             if !fading {
-                                chains[other].apply_volume(volume);
+                                chains[other].apply_volume(volume * sleep_scale);
                                 let _ = chains[other].playbin.set_state(State::Playing);
                             }
                             chains[active].stop();
@@ -480,7 +540,7 @@ fn run(
                             let user = *speed.lock().unwrap_or_else(|e| e.into_inner());
                             chains[active].filter.pitch.set_property("tempo", user.clamp(0.5, 2.0) as f32);
                             chains[active].gain = 1.0;
-                            chains[active].apply_volume(volume);
+                            chains[active].apply_volume(volume * sleep_scale);
                             if let Some(f) = cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                                 f(Event::Ended { tag, gapless: true });
                             }

@@ -108,9 +108,15 @@ export const hideExplicit = () => typeof localStorage !== 'undefined' && localSt
 
 export const visibleTracks = (tracks: Track[]) => (hideExplicit() ? tracks.filter((t) => !t.explicit) : tracks);
 
-export type TrackOpts = { onUnlike?: () => void; onRemove?: (t: Track) => void; radio?: boolean };
+export type TrackOpts = {
+  onUnlike?: () => void;
+  onRemove?: (t: Track) => void;
+  onReorder?: (from: number, to: number) => void;
+  radio?: boolean;
+};
 
 const prevTrackIds = new WeakMap<HTMLElement, Set<string>>();
+let draggedAt = 0;
 const prevCardIds = new WeakMap<HTMLElement, Set<string>>();
 
 export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts = {}) {
@@ -128,7 +134,8 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
       (t, i) => {
         const fresh = !prev || !prev.has(t.id);
         const delay = fresh ? ` style="animation-delay:${Math.min(born++, 16) * 40}ms"` : '';
-        return `<div class="track${fresh ? ' track-in' : ''}" data-i="${i}" data-id="${t.id}"${delay}>
+        return `<div class="track${fresh ? ' track-in' : ''}" data-i="${i}" data-id="${t.id}"${opts.onReorder ? ' draggable="true"' : ''}${delay}>
+        ${opts.onReorder ? '<span class="drag-handle grid size-8 shrink-0 cursor-grab place-items-center opacity-50 hover:opacity-100" aria-hidden="true"><span class="ms text-[20px]">drag_indicator</span></span>' : ''}
         ${art(t, 'size-14 rounded-2xl shrink-0', 56)}
         <div class="min-w-0 flex-1"><div class="flex min-w-0 items-center gap-2"><div class="truncate font-medium">${esc(t.title)}</div>${t.explicit ? '<span class="explicit">E</span>' : ''}</div><div class="truncate text-sm opacity-70">${t.artist_id && !t.is_album ? `<span data-artist class="cursor-pointer py-2 hover:font-semibold">${esc(t.artist)}</span>` : esc(t.artist)}${t.album && !t.is_album ? ' • ' + esc(t.album) : ''}</div></div>
         <button data-next class="press grid size-10 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Play next"><span class="ms text-on-surface-variant">playlist_play</span></button>
@@ -142,6 +149,7 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
     )
     .join('');
   el.onclick = (e) => {
+    if (Date.now() - draggedAt < 150) return;
     const target = e.target as HTMLElement;
     const row = target.closest<HTMLElement>('[data-i]');
     if (!row) return;
@@ -183,6 +191,63 @@ export function renderTracks(el: HTMLElement, tracks: Track[], opts: TrackOpts =
     if (opts.radio) playRadio(track);
     else playQueue(tracks, +row.dataset.i!);
   };
+  el.ondragstart = null;
+  el.ondragover = null;
+  el.ondragleave = null;
+  el.ondrop = null;
+  el.ondragend = null;
+  if (opts.onReorder) {
+    let from = -1;
+    let line: HTMLElement | null = null;
+    let before = true;
+    const clear = () => {
+      line?.classList.remove('drop-before', 'drop-after');
+      line = null;
+    };
+    el.ondragstart = (e) => {
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[data-i]');
+      if (!row) return;
+      from = +row.dataset.i!;
+      row.classList.add('dragging');
+      e.dataTransfer!.effectAllowed = 'move';
+      e.dataTransfer!.setData('text/plain', row.dataset.id ?? '');
+    };
+    el.ondragover = (e) => {
+      if (from < 0) return;
+      const row = (e.target as HTMLElement).closest<HTMLElement>('[data-i]');
+      if (!row) return;
+      e.preventDefault();
+      e.dataTransfer!.dropEffect = 'move';
+      const r = row.getBoundingClientRect();
+      before = e.clientY < r.top + r.height / 2;
+      if (line && line !== row) line.classList.remove('drop-before', 'drop-after');
+      line = row;
+      row.classList.toggle('drop-before', before);
+      row.classList.toggle('drop-after', !before);
+    };
+    el.ondragleave = (e) => {
+      if (!el.contains(e.relatedTarget as Node)) clear();
+    };
+    el.ondrop = (e) => {
+      e.preventDefault();
+      const row = line ?? (e.target as HTMLElement).closest<HTMLElement>('[data-i]');
+      if (row && from >= 0) {
+        let to = before ? +row.dataset.i! : +row.dataset.i! + 1;
+        if (from < to) to -= 1;
+        if (to !== from) opts.onReorder!(from, to);
+      }
+      draggedAt = Date.now();
+      from = -1;
+      el.querySelector('.track.dragging')?.classList.remove('dragging');
+      clear();
+    };
+    el.ondragend = () => {
+      draggedAt = Date.now();
+      from = -1;
+      el.querySelector('.track.dragging')?.classList.remove('dragging');
+      clear();
+    };
+  }
   markActive(true);
   void hydrateArt(el, tracks);
 }

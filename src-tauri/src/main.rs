@@ -7,6 +7,7 @@ mod lyrics;
 #[cfg(target_os = "linux")]
 mod mpris;
 mod queue;
+mod session;
 mod store;
 mod theming;
 
@@ -21,7 +22,7 @@ use std::{
     fs,
     sync::atomic::{AtomicU64, Ordering},
     sync::Mutex,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use store::Store;
 use tauri::{
@@ -33,6 +34,25 @@ use tauri::{
 use theming::{SharedOpts, ThemeOpts};
 
 const MAX_AUTO_QUEUE: usize = 1000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum SleepMode {
+    Off,
+    Timed,
+    Track,
+}
+
+struct SleepState {
+    mode: SleepMode,
+    gen: u64,
+    deadline: Option<Instant>,
+}
+
+impl Default for SleepState {
+    fn default() -> Self {
+        Self { mode: SleepMode::Off, gen: 0, deadline: None }
+    }
+}
 
 struct AppState {
     yt: Yt,
@@ -47,6 +67,8 @@ struct AppState {
     tags: AtomicU64,
     preload_gen: AtomicU64,
     queue_gen: AtomicU64,
+    restore: Mutex<Option<f64>>,
+    sleep: Mutex<SleepState>,
 }
 
 #[derive(Clone, Serialize, Default)]
@@ -95,10 +117,57 @@ fn refresh_tray(app: &AppHandle) {
     }
 }
 
+fn save_session_now(app: &AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else { return };
+    if state.store.setting("restore_queue").as_deref() == Some("0") {
+        return;
+    }
+    let data = {
+        let q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            q.tracks.clone(),
+            q.index,
+            q.prev.clone(),
+            q.shuffle,
+            q.repeat,
+            q.source.clone(),
+            q.cont.clone(),
+            q.loading,
+        )
+    };
+    let (tracks, index, prev, shuffle, repeat, source, cont, loading) = data;
+    if tracks.is_empty() {
+        session::Session::clear();
+        return;
+    }
+    if index < 0 || index as usize >= tracks.len() {
+        return;
+    }
+    let position = if loading {
+        0.0
+    } else {
+        *state.position.lock().unwrap_or_else(|e| e.into_inner())
+    };
+    session::Session {
+        version: 1,
+        tracks,
+        index,
+        prev,
+        shuffle,
+        repeat,
+        source,
+        cont,
+        position: if position.is_finite() { position.max(0.0) } else { 0.0 },
+    }
+    .save();
+}
+
 fn emit_queue(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let snap = state.queue.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+    let mut snap = state.queue.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+    snap.position = *state.position.lock().unwrap_or_else(|e| e.into_inner());
     let _ = app.emit("queue-state", snap);
+    save_session_now(app);
 }
 
 fn push_flags(app: &AppHandle) {
@@ -243,6 +312,8 @@ fn cache_track(
 
 async fn start_index(app: AppHandle, i: usize, push_history: bool) {
     let state = app.state::<AppState>();
+    *state.restore.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *state.position.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
     let gen = state.queue_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let t = {
         let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -300,6 +371,18 @@ async fn start_index(app: AppHandle, i: usize, push_history: bool) {
     state.store.history_push(&t);
     update_artwork(app.clone(), t.clone());
     preload_next(app.clone()).await;
+}
+
+async fn start_restored(app: AppHandle, index: usize, position: f64) {
+    let state = app.state::<AppState>();
+    *state.position.lock().unwrap_or_else(|e| e.into_inner()) = position;
+    start_index(app.clone(), index, false).await;
+    let state = app.state::<AppState>();
+    if state.queue.lock().unwrap_or_else(|e| e.into_inner()).index == index as isize {
+        state.player.send(Cmd::Seek(position));
+        *state.position.lock().unwrap_or_else(|e| e.into_inner()) = position;
+        save_session_now(&app);
+    }
 }
 
 async fn adopt_index(app: AppHandle, i: usize, push_history: bool) {
@@ -446,6 +529,22 @@ async fn load_more_playlist(app: AppHandle) -> bool {
 
 async fn handle_ended(app: AppHandle, tag: u64, gapless: bool) {
     let state = app.state::<AppState>();
+    let sleep_end = {
+        let mut sl = state.sleep.lock().unwrap_or_else(|e| e.into_inner());
+        if sl.mode == SleepMode::Track {
+            sl.mode = SleepMode::Off;
+            sl.deadline = None;
+            sl.gen = sl.gen.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    };
+    if sleep_end {
+        state.player.send(Cmd::Pause);
+        let _ = app.emit("sleep-finished", ());
+        return;
+    }
     let (cur, repeat, expected) = {
         let q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
         (q.index, q.repeat, q.expected_next)
@@ -470,6 +569,13 @@ async fn handle_ended(app: AppHandle, tag: u64, gapless: bool) {
 async fn preload_next(app: AppHandle) {
     let state = app.state::<AppState>();
     let gen = state.preload_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    if state.sleep.lock().unwrap_or_else(|e| e.into_inner()).mode == SleepMode::Track {
+        let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.expected_next = None;
+        drop(q);
+        state.player.send(Cmd::CancelPreload);
+        return;
+    }
     let next = {
         let q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
         let cur = q.index;
@@ -551,9 +657,33 @@ fn toggle_play(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.info.lock().unwrap_or_else(|e| e.into_inner()).playing {
         state.player.send(Cmd::Pause);
-    } else {
-        state.player.send(Cmd::Resume);
+        save_session_now(app);
+        return;
     }
+    let pending = state.restore.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(pos) = pending {
+        let idx = state.queue.lock().unwrap_or_else(|e| e.into_inner()).index;
+        if idx >= 0 {
+            let a = app.clone();
+            tauri::async_runtime::spawn(async move { start_restored(a, idx as usize, pos).await });
+            return;
+        }
+    }
+    state.player.send(Cmd::Resume);
+}
+
+fn resume_playback(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let pending = state.restore.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(pos) = pending {
+        let idx = state.queue.lock().unwrap_or_else(|e| e.into_inner()).index;
+        if idx >= 0 {
+            let a = app.clone();
+            tauri::async_runtime::spawn(async move { start_restored(a, idx as usize, pos).await });
+            return;
+        }
+    }
+    state.player.send(Cmd::Resume);
 }
 
 fn toggle_shuffle(app: &AppHandle) {
@@ -594,8 +724,11 @@ fn reschedule_preload(app: &AppHandle) {
 
 pub fn native_action(app: &AppHandle, action: &str) {
     match action {
-        "play" => app.state::<AppState>().player.send(Cmd::Resume),
-        "pause" => app.state::<AppState>().player.send(Cmd::Pause),
+        "play" => resume_playback(app),
+        "pause" => {
+            app.state::<AppState>().player.send(Cmd::Pause);
+            save_session_now(app);
+        }
         "play-pause" => toggle_play(app),
         "next" => {
             let a = app.clone();
@@ -673,7 +806,7 @@ fn set_hide_explicit(state: State<'_, AppState>, enabled: bool) {
 
 #[tauri::command]
 fn open_external(url: String) -> Result<(), String> {
-    if url != "https://github.com/rynekryz/melissm" {
+    if url != "https://github.com/rynekryz/melissm" && url != "https://clashgram.org" && url != "https://clashgram.org/" {
         return Err("blocked".into());
     }
     std::process::Command::new("xdg-open")
@@ -687,7 +820,9 @@ fn open_external(url: String) -> Result<(), String> {
 
 #[tauri::command]
 fn get_queue(state: State<'_, AppState>) -> Snapshot {
-    state.queue.lock().unwrap_or_else(|e| e.into_inner()).snapshot()
+    let mut snap = state.queue.lock().unwrap_or_else(|e| e.into_inner()).snapshot();
+    snap.position = *state.position.lock().unwrap_or_else(|e| e.into_inner());
+    snap
 }
 
 #[tauri::command]
@@ -746,6 +881,18 @@ async fn play_radio(app: AppHandle, track: Track) -> Result<(), String> {
 
 #[tauri::command]
 async fn play_at(app: AppHandle, index: usize) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let pending = state.restore.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(pos) = pending {
+        let same = {
+            let q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.index == index as isize && q.tracks.get(index).is_some()
+        };
+        if same {
+            start_restored(app.clone(), index, pos).await;
+            return Ok(());
+        }
+    }
     advance(app.clone(), Some(index), false).await;
     Ok(())
 }
@@ -767,18 +914,22 @@ fn toggle_play_cmd(app: AppHandle) {
 }
 
 #[tauri::command]
-fn pause(state: State<'_, AppState>) {
+fn pause(app: AppHandle, state: State<'_, AppState>) {
     state.player.send(Cmd::Pause);
+    save_session_now(&app);
 }
 
 #[tauri::command]
-fn resume(state: State<'_, AppState>) {
-    state.player.send(Cmd::Resume);
+fn resume(app: AppHandle) {
+    resume_playback(&app);
 }
 
 #[tauri::command]
-fn seek(state: State<'_, AppState>, seconds: f64) {
-    state.player.send(Cmd::Seek(seconds));
+fn seek(app: AppHandle, state: State<'_, AppState>, seconds: f64) {
+    let t = seconds.max(0.0);
+    *state.position.lock().unwrap_or_else(|e| e.into_inner()) = t;
+    state.player.send(Cmd::Seek(t));
+    save_session_now(&app);
 }
 
 #[tauri::command]
@@ -817,7 +968,7 @@ fn get_settings(state: State<'_, AppState>) -> BTreeMap<String, String> {
     for key in [
         "volume", "speed", "pitch", "eq", "quality", "crossfade", "shuffle", "repeat", "autoload",
         "visualizer", "perf", "cache_enabled", "cache_limit", "auto_clean", "auto_clean_days",
-        "lyr_lrclib", "lyr_netease", "lyrics_offset", "panel_close",
+        "lyr_lrclib", "lyr_lastwave", "lyrics_offset", "panel_close", "restore_queue", "reverb",
     ] {
         m.insert(key.to_string(), state.store.setting(key).unwrap_or_default());
     }
@@ -834,6 +985,13 @@ fn set_speed(state: State<'_, AppState>, value: f64) {
 fn set_pitch(state: State<'_, AppState>, value: f64) {
     state.player.set_pitch(value);
     state.store.set_setting("pitch", &value.to_string());
+}
+
+#[tauri::command]
+fn set_reverb(state: State<'_, AppState>, value: f64) {
+    let v = value.clamp(0.0, 1.0);
+    state.player.set_reverb(v);
+    state.store.set_setting("reverb", &v.to_string());
 }
 
 #[tauri::command]
@@ -863,6 +1021,87 @@ fn set_crossfade(state: State<'_, AppState>, seconds: u32) {
 #[tauri::command]
 fn set_autoload(state: State<'_, AppState>, enabled: bool) {
     state.store.set_setting("autoload", if enabled { "1" } else { "0" });
+}
+
+#[tauri::command]
+fn set_restore_queue(state: State<'_, AppState>, enabled: bool) {
+    state.store.set_setting("restore_queue", if enabled { "1" } else { "0" });
+    if !enabled {
+        *state.restore.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        session::Session::clear();
+    }
+}
+
+#[tauri::command]
+fn set_sleep_timer(app: AppHandle, state: State<'_, AppState>, minutes: Option<u32>, end_of_track: bool) {
+    let mode = if end_of_track {
+        SleepMode::Track
+    } else if let Some(m) = minutes {
+        if m == 0 {
+            SleepMode::Off
+        } else {
+            SleepMode::Timed
+        }
+    } else {
+        SleepMode::Off
+    };
+    let (gen, deadline, was_track) = {
+        let mut sl = state.sleep.lock().unwrap_or_else(|e| e.into_inner());
+        let was_track = sl.mode == SleepMode::Track;
+        sl.gen = sl.gen.wrapping_add(1);
+        sl.mode = mode;
+        let deadline = minutes
+            .filter(|_| mode == SleepMode::Timed)
+            .map(|m| Instant::now() + Duration::from_secs(u64::from(m.clamp(1, 24 * 60)) * 60));
+        sl.deadline = deadline;
+        (sl.gen, deadline, was_track)
+    };
+    state.player.send(Cmd::SleepFade(0.0));
+    if mode == SleepMode::Track {
+        state.preload_gen.fetch_add(1, Ordering::SeqCst);
+        state.player.send(Cmd::CancelPreload);
+        let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
+        q.expected_next = None;
+    } else if was_track {
+        reschedule_preload(&app);
+    }
+    if mode == SleepMode::Timed {
+        if deadline.is_some() {
+            let app = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let fade = Duration::from_secs(5);
+                loop {
+                    let remaining = {
+                        let Some(state) = app.try_state::<AppState>() else { return };
+                        let sl = state.sleep.lock().unwrap_or_else(|e| e.into_inner());
+                        if sl.gen != gen || sl.mode != SleepMode::Timed {
+                            return;
+                        }
+                        sl.deadline.map(|d| d.saturating_duration_since(Instant::now()))
+                    };
+                    let Some(remaining) = remaining else { return };
+                    if remaining <= fade {
+                        break;
+                    }
+                    tokio::time::sleep((remaining - fade).min(Duration::from_secs(1))).await;
+                }
+                let Some(state) = app.try_state::<AppState>() else { return };
+                let fire = {
+                    let mut sl = state.sleep.lock().unwrap_or_else(|e| e.into_inner());
+                    if sl.gen == gen && sl.mode == SleepMode::Timed {
+                        sl.mode = SleepMode::Off;
+                        sl.deadline = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if fire {
+                    state.player.send(Cmd::SleepFade(5.0));
+                }
+            });
+        }
+    }
 }
 
 #[tauri::command]
@@ -1191,13 +1430,16 @@ fn remove_from_queue(app: AppHandle, index: usize) {
 fn move_in_queue(app: AppHandle, from: usize, to: usize) {
     let state = app.state::<AppState>();
     let mut q = state.queue.lock().unwrap_or_else(|e| e.into_inner());
-    if from >= q.tracks.len() || to >= q.tracks.len() || from as isize == q.index || to as isize == q.index {
+    if from >= q.tracks.len() || to >= q.tracks.len() || from == to {
         return;
     }
+    let cur = q.index;
     let t = q.tracks.remove(from);
     q.tracks.insert(to, t);
     let shift = |i: usize| {
-        if from < to && i > from && i <= to {
+        if i == from {
+            to
+        } else if from < to && i > from && i <= to {
             i - 1
         } else if from > to && i >= to && i < from {
             i + 1
@@ -1205,8 +1447,8 @@ fn move_in_queue(app: AppHandle, from: usize, to: usize) {
             i
         }
     };
-    if q.index >= 0 {
-        q.index = shift(q.index as usize) as isize;
+    if cur >= 0 && (cur as usize) < q.tracks.len() {
+        q.index = shift(cur as usize) as isize;
     }
     q.prev = q.prev.iter().map(|p| shift(*p)).collect();
     q.expected_next = None;
@@ -1298,6 +1540,15 @@ fn playlist_add(state: State<'_, AppState>, id: i64, track: Track, after_id: Opt
 #[tauri::command]
 fn playlist_remove(state: State<'_, AppState>, id: i64, track_id: String) {
     state.store.playlist_remove(id, &track_id);
+}
+
+#[tauri::command]
+fn playlist_move(state: State<'_, AppState>, id: i64, from: usize, to: usize) -> Result<(), String> {
+    if state.store.playlist_move(id, from, to) {
+        Ok(())
+    } else {
+        Err("Could not reorder playlist".into())
+    }
 }
 
 #[tauri::command]
@@ -1410,6 +1661,7 @@ fn read_settings(store: &Store) -> Initial {
         speed: f("speed", 1.0),
         pitch: f("pitch", 1.0),
         eq: arr,
+        reverb: f("reverb", 0.0).clamp(0.0, 1.0),
         perf,
     }
 }
@@ -1462,21 +1714,26 @@ fn main() {
                         }
                     }
                     Event::Status { playing, position } => {
+                        let mut paused = false;
                         if let Some(state) = cb_app.try_state::<AppState>() {
                             *state.position.lock().unwrap_or_else(|e| e.into_inner()) = position;
                             let mut info = state.info.lock().unwrap_or_else(|e| e.into_inner());
                             if info.playing != playing {
+                                paused = info.playing && !playing;
                                 info.playing = playing;
                                 drop(info);
                                 drop(state);
                                 refresh_tray(&cb_app);
                             }
                         }
+                        if paused {
+                            save_session_now(&cb_app);
+                        }
                     }
                 }));
             }
-            let shuffle = store.setting("shuffle").as_deref() == Some("1");
-            let repeat = store
+            let mut shuffle = store.setting("shuffle").as_deref() == Some("1");
+            let mut repeat = store
                 .setting("repeat")
                 .and_then(|r| match r.as_str() {
                     "all" => Some(Repeat::All),
@@ -1489,6 +1746,31 @@ fn main() {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(0);
             player.send(Cmd::Fade(crossfade));
+            let mut queue_state = QueueState { shuffle, repeat, ..QueueState::default() };
+            let mut restore_pos = None;
+            let mut position = 0.0;
+            if store.setting("restore_queue").as_deref() != Some("0") {
+                if let Some(s) = session::Session::load() {
+                    queue_state.tracks = s.tracks;
+                    queue_state.index = s.index;
+                    queue_state.prev = s.prev;
+                    queue_state.shuffle = s.shuffle;
+                    queue_state.repeat = s.repeat;
+                    queue_state.source = s.source;
+                    queue_state.cont = s.cont;
+                    shuffle = s.shuffle;
+                    repeat = s.repeat;
+                    position = s.position;
+                    restore_pos = Some(s.position);
+                    store.set_setting("shuffle", if shuffle { "1" } else { "0" });
+                    store.set_setting("repeat", repeat.as_str());
+                }
+            }
+            let (initial_title, initial_artist) = queue_state
+                .tracks
+                .get(queue_state.index.max(0) as usize)
+                .map(|t| (t.title.clone(), t.artist.clone()))
+                .unwrap_or_default();
             app.manage(AppState {
                 yt: Yt::new(),
                 player,
@@ -1498,16 +1780,23 @@ fn main() {
                     playing: false,
                     shuffle,
                     repeat: repeat.as_str().to_string(),
-                    title: String::new(),
-                    artist: String::new(),
+                    title: initial_title,
+                    artist: initial_artist,
                 }),
                 tray: Mutex::new(None),
-                queue: Mutex::new(QueueState { shuffle, repeat, ..QueueState::default() }),
-                position: Mutex::new(0.0),
+                queue: Mutex::new(queue_state),
+                position: Mutex::new(position),
                 quality: Mutex::new(store.setting("quality").unwrap_or_else(|| "max".into())),
                 tags: AtomicU64::new(1),
                 preload_gen: AtomicU64::new(0),
                 queue_gen: AtomicU64::new(0),
+                restore: Mutex::new(restore_pos),
+                sleep: Mutex::new(SleepState::default()),
+            });
+            let save_app = handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                save_session_now(&save_app);
             });
             theming::watch(handle.clone(), opts.clone());
             #[cfg(target_os = "linux")]
@@ -1528,6 +1817,7 @@ fn main() {
                 .menu(&menu)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "quit" => {
+                        save_session_now(app);
                         if let Some(state) = app.try_state::<AppState>() {
                             state.store.save();
                         }
@@ -1550,6 +1840,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                save_session_now(window.app_handle());
                 if let Some(state) = window.app_handle().try_state::<AppState>() {
                     state.store.save();
                 }
@@ -1560,14 +1851,14 @@ fn main() {
             search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, load_more_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
-            set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_crossfade, set_autoload,
+            set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_reverb, set_crossfade, set_autoload, set_restore_queue, set_sleep_timer,
             cache_info, cached_tracks, uncache_song, cached_arts, cache_clear, network_ok,
             storage_stats, storage_clear_audio, storage_clear_art, storage_optimize, set_auto_clean,
             set_visualizer, set_perf, set_cache_enabled, set_cache_limit, set_visualizer_active,
             backup_export, backup_write, backup_restore, add_to_queue, remove_from_queue, move_in_queue, clear_upcoming,
             likes_list, like_toggle, likes_clear, history_list, history_remove, history_clear,
             store_import, playlists_list, playlist_create, playlist_rename, playlist_delete,
-            playlist_tracks, playlist_add, playlist_remove, lyrics, lyrics_get_custom, lyrics_save_custom,
+            playlist_tracks, playlist_add, playlist_remove, playlist_move, lyrics, lyrics_get_custom, lyrics_save_custom,
             lyrics_delete_custom, lyrics_set_provider, lyrics_set_offset, set_panel_close, set_theme,
             system_scale, toggle_fullscreen
         ])
@@ -1576,6 +1867,7 @@ fn main() {
         .run(|app, event| {
             use tauri::RunEvent;
             if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
+                save_session_now(app);
                 if let Some(state) = app.try_state::<AppState>() {
                     state.store.save();
                 }

@@ -6,6 +6,7 @@ Melissm is licensed under GPL-3.0-or-later. Full license texts ship in `public/l
 | --- | --- | --- |
 | [Metrolist](https://github.com/MetrolistGroup/Metrolist) | GPL-3.0 | InnerTube extractor approach, lyrics provider design |
 | [LrcLib](https://github.com/tranxuanthang/lrclib) | MIT | Synced lyrics service |
+| [Lastwave Lyrics](https://github.com/Clash-Projects/LastWaveLyricsAPI) | GPL-3.0 | Lyrics provider |
 | [Tauri](https://github.com/tauri-apps/tauri) | MIT / Apache-2.0 | Desktop runtime |
 | [Astro](https://github.com/withastro/astro) | MIT | Frontend framework |
 | [GStreamer](https://gitlab.freedesktop.org/gstreamer/gstreamer) | LGPL-2.1 | Audio playback |

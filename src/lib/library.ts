@@ -6,6 +6,7 @@ import {
   playlistAdd,
   playlistCreate,
   playlistDelete,
+  playlistMove,
   playlistRemove,
   playlistRename,
   playlistTracks,
@@ -145,4 +146,9 @@ export async function removeFromPlaylist(id: number, trackId: string) {
   await playlistRemove(id, trackId);
   playlists = await playlistsList();
   emit();
+}
+
+export async function movePlaylistTrack(id: number, from: number, to: number) {
+  if (!isTauri) return;
+  await playlistMove(id, from, to);
 }

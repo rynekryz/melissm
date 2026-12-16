@@ -49,10 +49,13 @@
 - Native queue: play next, add to queue, reorder, radio, clear upcoming
 - Gapless playback and optional crossfade
 - Playlists, liked songs and history stored locally
-- Synced lyrics from LRCLIB with word-by-word timing, NetEase as backup
+- Synced lyrics from LRCLIB with Lastwave Lyrics as backup and word-by-word timing
 - Write your own lyrics or fix the timing with an offset, fullscreen too
+- Sleep timer that pauses after a set time or when the track ends
+- Restore your queue and position when you reopen the app
+- Drag to reorder the queue and playlists
 - Tray controls, so you can pause when the boss walks by
-- Speed, pitch, equalizer and audio quality
+- Speed, pitch, equalizer, reverb and audio quality
 - Played songs cache automatically, with a Cached tab for offline listening, an on/off switch and a size limit
 - Back up your local library when you move machines
 - Smooth pulse visualizer behind the full player, with Max smoothness, Balanced and Battery saver modes (that last one caps the whole app at 30 Hz)
@@ -162,7 +165,7 @@ Melissm is an independent open-source music player, not affiliated with or endor
 
 ## Credits
 
-Extractor approach and lyrics provider design from [Metrolist](https://github.com/MetrolistGroup/Metrolist). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list.
+Extractor approach and lyrics provider design from [Metrolist](https://github.com/MetrolistGroup/Metrolist). Synced lyrics are also provided by [Lastwave Lyrics](https://clashgram.org). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the full list.
 
 ## License
 

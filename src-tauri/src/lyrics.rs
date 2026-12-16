@@ -2,8 +2,18 @@ use crate::store::Store;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::{
+    sync::{Mutex, OnceLock},
+    time::Instant,
+};
 
-const UA: &str = "Melissm/0.3.0 (https://github.com/rynekryz/melissm)";
+static LW_BACKOFF: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+fn lw_backoff() -> &'static Mutex<Option<Instant>> {
+    LW_BACKOFF.get_or_init(|| Mutex::new(None))
+}
+
+const UA: &str = concat!("Melissm/", env!("CARGO_PKG_VERSION"), " (https://github.com/rynekryz/melissm)");
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Word {
@@ -188,36 +198,104 @@ async fn lrclib(http: &Client, title: &str, artist: &str, album: &str, duration:
         .and_then(|a| a.iter().map(lrclib_pick).find(|l| l.synced.is_some() || l.plain.is_some()))
 }
 
-async fn netease(http: &Client, title: &str, artist: &str) -> Option<Lyrics> {
-    let v: Value = http
-        .post("https://music.163.com/api/search/get")
-        .header("Referer", "https://music.163.com")
-        .form(&[
-            ("s", format!("{title} {artist}")),
-            ("type", "1".to_string()),
-            ("offset", "0".to_string()),
-            ("limit", "5".to_string()),
-        ])
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let id = v.pointer("/result/songs/0/id")?.as_i64()?.to_string();
-    let v: Value = http
-        .get("https://music.163.com/api/song/lyric")
-        .header("Referer", "https://music.163.com")
-        .query(&[("id", id.as_str()), ("lv", "-1"), ("kv", "-1"), ("tv", "-1")])
-        .send()
-        .await
-        .ok()?
-        .json()
-        .await
-        .ok()?;
-    let synced = v.pointer("/lrc/lyric").and_then(Value::as_str).filter(|s| !s.trim().is_empty())?;
-    let l = Lyrics::from_lrc(synced, "NetEase", false)?;
-    Some(l)
+#[derive(Deserialize)]
+struct LwLine {
+    text: String,
+    start: f64,
+    #[serde(default)]
+    words: Option<Vec<LwWord>>,
+}
+
+#[derive(Deserialize)]
+struct LwWord {
+    text: String,
+    start: f64,
+}
+
+#[derive(Deserialize)]
+struct LwResponse {
+    lines: Vec<LwLine>,
+}
+
+fn lastwave_from_value(v: Value) -> Option<Lyrics> {
+    let f: LwResponse = serde_json::from_value(v).ok()?;
+    let mut lines: Vec<KLine> = f
+        .lines
+        .into_iter()
+        .filter_map(|l| {
+            let words: Vec<Word> = l
+                .words
+                .unwrap_or_default()
+                .into_iter()
+                .map(|w| Word { t: w.text, s: w.start / 1000.0 })
+                .collect();
+            let words = (!words.is_empty()).then_some(words);
+            let text = l.text.trim().to_string();
+            if text.is_empty() && words.is_none() {
+                return None;
+            }
+            Some(KLine { text, start: l.start / 1000.0, words })
+        })
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort_by(|a, b| a.start.total_cmp(&b.start));
+    let synced = lines
+        .iter()
+        .map(|l| {
+            let t = l.start.max(0.0);
+            let m = (t / 60.0).floor() as i64;
+            let s = t - m as f64 * 60.0;
+            format!("[{:02}:{:05.2}]{}", m, s, l.text)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let has_words = lines.iter().any(|l| l.words.is_some());
+    Some(Lyrics {
+        synced: (!synced.is_empty()).then_some(synced),
+        plain: None,
+        karaoke: has_words.then_some(lines),
+        provider: "Lastwave Lyrics".into(),
+        custom: false,
+    })
+}
+
+async fn lastwave(http: &Client, title: &str, artist: &str, album: &str, duration: f64) -> Option<Lyrics> {
+    if lw_backoff().lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|until| Instant::now() < until) {
+        return None;
+    }
+    let secs = duration.round().to_string();
+    let mut req = http
+        .get("https://clashgram.org/v1/lyrics")
+        .timeout(std::time::Duration::from_secs(8))
+        .header("User-Agent", UA)
+        .query(&[("title", title), ("artist", artist)]);
+    if !album.is_empty() {
+        req = req.query(&[("album", album)]);
+    }
+    if duration > 0.0 {
+        req = req.query(&[("duration", secs.as_str())]);
+    }
+    let r = req.send().await.ok()?;
+    if r.status().as_u16() == 429 {
+        let wait = r
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(60)
+            .clamp(1, 3600);
+        crate::log::line(&format!("lastwave rate limited, waiting {wait}s"));
+        *lw_backoff().lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Instant::now() + std::time::Duration::from_secs(wait));
+        return None;
+    }
+    if !r.status().is_success() {
+        return None;
+    }
+    let v: Value = r.json().await.ok()?;
+    lastwave_from_value(v)
 }
 
 pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: &str, album: &str, duration: f64) -> Lyrics {
@@ -235,8 +313,9 @@ pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: 
     let usable = |raw: &str| -> Option<Lyrics> {
         let l = serde_json::from_str::<Lyrics>(raw).ok()?;
         let allowed = match l.provider.as_str() {
-            "NetEase" => enabled("lyr_netease"),
-            "LrcLib" => enabled("lyr_lrclib"),
+            "NetEase" => false,
+            "Lastwave Lyrics" => enabled("lyr_lastwave"),
+            "LRCLIB" | "LrcLib" => enabled("lyr_lrclib"),
             _ => true,
         };
         (allowed && (l.synced.is_some() || l.plain.is_some())).then_some(l)
@@ -254,8 +333,8 @@ pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: 
             result = l;
         }
     }
-    if enabled("lyr_netease") {
-        if let Some(l) = netease(http, title, artist).await {
+    if enabled("lyr_lastwave") {
+        if let Some(l) = lastwave(http, title, artist, album, duration).await {
             remember(&l);
             return l;
         }
@@ -265,4 +344,43 @@ pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: 
         return result;
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_lastwave_word_lines() {
+        let v = serde_json::json!({
+            "lines": [
+                { "start": 1500.0, "text": "hello world", "words": [
+                    { "start": 1500.0, "text": "hello " },
+                    { "start": 1900.0, "text": "world" }
+                ]},
+                { "start": 3250.5, "text": "second line" }
+            ]
+        });
+        let l = lastwave_from_value(v).expect("lyrics");
+        assert_eq!(l.provider, "Lastwave Lyrics");
+        assert_eq!(l.synced.as_deref(), Some("[00:01.50]hello world\n[00:03.25]second line"));
+        let k = l.karaoke.expect("karaoke");
+        assert_eq!(k.len(), 2);
+        assert_eq!(k[0].words.as_ref().unwrap()[1].t, "world");
+        assert!((k[1].start - 3.2505).abs() < 0.0001);
+    }
+
+    #[test]
+    fn parses_lastwave_line_only() {
+        let v = serde_json::json!({ "lines": [{ "start": 61000.0, "text": "late" }] });
+        let l = lastwave_from_value(v).expect("lyrics");
+        assert_eq!(l.synced.as_deref(), Some("[01:01.00]late"));
+        assert!(l.karaoke.is_none());
+    }
+
+    #[test]
+    fn ignores_empty_lastwave() {
+        assert!(lastwave_from_value(serde_json::json!({ "lines": [] })).is_none());
+        assert!(lastwave_from_value(serde_json::json!({ "lines": [{ "start": 0.0, "text": " " }] })).is_none());
+    }
 }

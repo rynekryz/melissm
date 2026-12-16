@@ -11,6 +11,8 @@ import {
   setHideExplicit,
   setPanelClose,
   setPitch,
+  setRestoreQueue,
+  setReverb,
   setSpeed,
 } from './api';
 import { setCrossfade, setQuality, setVolume, type Quality } from './player';
@@ -48,21 +50,24 @@ const syncRuntime = async () => {
   const pitch = parseFloat(settings.pitch ?? '1');
   const crossfade = parseInt(settings.crossfade ?? '0', 10);
   const offset = parseFloat(settings.lyrics_offset ?? '0');
+  const reverb = parseFloat(settings.reverb ?? '0');
   if (Number.isFinite(volume)) setVolume(Math.min(1, Math.max(0, volume)));
   if (Number.isFinite(speed)) setSpeed(speed);
   if (Number.isFinite(pitch)) setPitch(pitch);
   if (Number.isFinite(crossfade)) setCrossfade(crossfade);
   if (Number.isFinite(offset)) void lyricsSetOffset(offset);
+  if (Number.isFinite(reverb)) void setReverb(Math.min(1, Math.max(0, reverb)));
   if (['max', 'high', 'low', 'auto'].includes(settings.quality)) setQuality(settings.quality as Quality);
   try {
     const eq = JSON.parse(settings.eq ?? '[]');
     if (Array.isArray(eq) && eq.length === 10) eq.forEach((gain, band) => void setEq(band, +gain || 0));
   } catch {}
   void setAutoload(settings.autoload !== '0');
+  void setRestoreQueue(settings.restore_queue !== '0');
   void setPanelClose(settings.panel_close !== '0');
   void setHideExplicit(localStorage.getItem('melissm.explicit') === '1');
   void lyricsSetProvider('lrclib', settings.lyr_lrclib !== '0');
-  void lyricsSetProvider('netease', settings.lyr_netease !== '0');
+  void lyricsSetProvider('lastwave', settings.lyr_lastwave !== '0');
   const opts = loadOpts();
   applyScaleSoon(opts);
   await pushTheme(opts, true);

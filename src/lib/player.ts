@@ -180,6 +180,11 @@ let seekHold = 0;
 let seekTarget = 0;
 let queueSeq = 0;
 let userVolume = false;
+const fillDuration = () => {
+  if (state.duration) return;
+  const track = state.tracks[state.index];
+  if (track && Number.isFinite(track.duration) && track.duration > 0) state.duration = track.duration;
+};
 
 if (isTauri) {
   listen<{
@@ -188,6 +193,7 @@ if (isTauri) {
     shuffle: boolean;
     repeat: RepeatMode;
     loading: boolean;
+    position?: number;
   }>('queue-state', (e) => {
     queueSeq++;
     state.tracks = e.payload.tracks;
@@ -195,6 +201,8 @@ if (isTauri) {
     state.shuffle = e.payload.shuffle;
     state.repeat = e.payload.repeat;
     state.loading = e.payload.loading;
+    if (typeof e.payload.position === 'number' && Number.isFinite(e.payload.position)) state.position = e.payload.position;
+    fillDuration();
     emit();
   });
   listen<{ playing: boolean; position: number; duration: number }>('player-state', (e) => {
@@ -217,7 +225,7 @@ if (isTauri) {
   void (async () => {
     const seq = queueSeq;
     try {
-      const queue = await invoke<{ tracks: Track[]; index: number; shuffle: boolean; repeat: RepeatMode; loading: boolean }>(
+      const queue = await invoke<{ tracks: Track[]; index: number; shuffle: boolean; repeat: RepeatMode; loading: boolean; position?: number }>(
         'get_queue',
       );
       if (seq === queueSeq) {
@@ -226,6 +234,8 @@ if (isTauri) {
         state.loading = queue.loading;
         state.shuffle = queue.shuffle;
         state.repeat = queue.repeat;
+        if (typeof queue.position === 'number' && Number.isFinite(queue.position)) state.position = queue.position;
+        fillDuration();
       }
       const settings = await getSettings();
       if (!userVolume) {

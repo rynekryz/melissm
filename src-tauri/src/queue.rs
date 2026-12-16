@@ -112,6 +112,7 @@ impl QueueState {
             shuffle: self.shuffle,
             repeat: self.repeat.as_str().to_string(),
             loading: self.loading,
+            position: 0.0,
         }
     }
 }
@@ -123,4 +124,5 @@ pub struct Snapshot {
     pub shuffle: bool,
     pub repeat: String,
     pub loading: bool,
+    pub position: f64,
 }

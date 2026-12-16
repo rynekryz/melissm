@@ -37,6 +37,10 @@ export const systemScale = () => invoke<number>('system_scale');
 export const setSpeed = (value: number) => invoke('set_speed', { value });
 export const setPitch = (value: number) => invoke('set_pitch', { value });
 export const setEq = (band: number, gain: number) => invoke('set_eq', { band, gain });
+export const setReverb = (value: number) => invoke('set_reverb', { value });
+export const setRestoreQueue = (enabled: boolean) => invoke('set_restore_queue', { enabled });
+export const setSleepTimer = (minutes: number | null, endOfTrack = false) =>
+  invoke('set_sleep_timer', { minutes, endOfTrack });
 export const setCrossfade = (seconds: number) => invoke('set_crossfade', { seconds });
 export const setVisualizer = (enabled: boolean) => invoke('set_visualizer', { enabled });
 export const setPerf = (mode: PerfMode) => invoke('set_perf', { mode });
@@ -78,4 +82,5 @@ export const playlistTracks = (id: number) => invoke<Track[]>('playlist_tracks',
 export const playlistAdd = (id: number, track: Track, afterId?: string | null) =>
   invoke('playlist_add', { id, track, afterId: afterId ?? null });
 export const playlistRemove = (id: number, trackId: string) => invoke('playlist_remove', { id, trackId });
+export const playlistMove = (id: number, from: number, to: number) => invoke('playlist_move', { id, from, to });
 export const storeImport = (likes: Track[], history: Track[]) => invoke('store_import', { likes, history });

@@ -1,7 +1,22 @@
 <div id="queue-panel" inert aria-hidden="true" class="lyrics-glass fixed left-3 top-3 bottom-[108px] z-50 flex w-[380px] -translate-x-[115%] flex-col rounded-[28px] p-4 shadow-2xl shadow-black/40 transition-transform duration-500 [transition-timing-function:var(--spring)]">
   <div class="mb-2 flex shrink-0 items-center justify-between px-2">
     <h2 class="text-lg font-medium">Queue</h2>
-    <button id="q-clear" class="press grid size-9 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Clear upcoming"><span class="ms text-on-surface-variant">clear_all</span></button>
+    <div class="flex gap-1">
+      <button id="q-sleep" class="icon-toggle press grid size-9 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Sleep timer" aria-expanded="false"><span class="ms text-on-surface-variant">timer</span></button>
+      <button id="q-clear" class="press grid size-9 place-items-center rounded-full hover:bg-surface-container-highest" aria-label="Clear upcoming"><span class="ms text-on-surface-variant">clear_all</span></button>
+    </div>
+  </div>
+  <div id="sleep-menu" class="mb-3 hidden shrink-0 rounded-2xl bg-surface-container-high p-3">
+    <p class="mb-2 text-xs font-medium uppercase tracking-wide text-on-surface-variant">Sleep timer</p>
+    <div class="flex flex-wrap gap-2">
+      <button data-sleep="0" class="chip">Off</button>
+      <button data-sleep="15" class="chip">15m</button>
+      <button data-sleep="30" class="chip">30m</button>
+      <button data-sleep="45" class="chip">45m</button>
+      <button data-sleep="60" class="chip">60m</button>
+      <button data-sleep="track" class="chip">End of track</button>
+    </div>
+    <p id="sleep-status" class="mt-2 text-xs text-on-surface-variant">Off</p>
   </div>
   <div id="queue-list" class="flex-1 overflow-y-auto pr-2"></div>
   <button id="q-more" style="display:none" class="press mt-2 h-10 shrink-0 items-center justify-center gap-2 rounded-full bg-surface-container-high text-sm font-medium hover:bg-surface-container-highest"><span class="ms text-[20px]">expand_more</span>Load more</button>
@@ -18,7 +33,7 @@
   <div id="lyrics-viewport" class="lyrics-mask flex-1 overflow-y-auto pr-2">
     <div id="lyrics-body" class="space-y-6 pb-24 pt-10 text-2xl font-medium leading-snug"></div>
   </div>
-  <p id="ly-provider" class="mt-2 shrink-0 px-2 text-xs text-on-surface-variant">Lyrics from LrcLib</p>
+  <p id="ly-provider" class="mt-2 shrink-0 px-2 text-xs text-on-surface-variant">Lyrics from LRCLIB</p>
 </div>
 
 <div id="lyr-full" aria-hidden="true">
@@ -28,7 +43,8 @@
   <button id="lf-close" class="press absolute left-8 top-12 z-20 grid size-14 place-items-center rounded-full bg-surface-container/90 text-on-surface shadow-lg shadow-black/30 hover:bg-surface-container-highest" aria-label="Close fullscreen lyrics"><span class="ms">expand_more</span></button>
   <button id="lf-edit" class="press absolute right-8 top-12 z-20 grid size-14 place-items-center rounded-full bg-surface-container/90 text-on-surface shadow-lg shadow-black/30 hover:bg-surface-container-highest" aria-label="Edit lyrics"><span class="ms">edit</span></button>
   <div class="lyr-fs-pop relative z-10 mx-auto flex h-full w-full max-w-[1000px] flex-col px-20 py-24">
-    <p id="lf-title" class="mb-8 shrink-0 truncate text-2xl font-medium opacity-70">Nothing playing</p>
+    <p id="lf-title" class="mb-2 shrink-0 truncate text-2xl font-medium opacity-70">Nothing playing</p>
+    <p id="lf-provider" class="mb-6 shrink-0 text-xs opacity-70"></p>
     <div class="lyrics-mask min-h-0 flex-1 overflow-y-auto">
       <div id="lf-body" class="space-y-8 pb-40 pt-24 text-3xl font-medium leading-snug"></div>
     </div>
@@ -126,7 +142,8 @@
   </div>
 
   <div id="fp-lyr-wrap" aria-hidden="true">
-    <p id="fpl-title" class="mb-6 shrink-0 truncate text-2xl font-medium opacity-70">Nothing playing</p>
+    <p id="fpl-title" class="mb-1 shrink-0 truncate text-2xl font-medium opacity-70">Nothing playing</p>
+    <p id="fpl-provider" class="mb-5 shrink-0 text-xs opacity-70"></p>
     <div class="lyrics-mask min-h-0 flex-1 overflow-y-auto">
       <div id="fpl-body" class="space-y-7 pb-24 pt-6 text-2xl font-medium leading-snug"></div>
     </div>
@@ -134,9 +151,10 @@
 </div>
 
 <script>
+  import { listen } from '@tauri-apps/api/event';
   import { current, cycleRepeat, next, onError, previous, playAt, removeFromQueue, moveInQueue, clearUpcoming, seek, setVolume, subscribe, toggle, toggleShuffle, type PlayerState } from '../lib/player';
   import { isLiked, refreshHistory, toggleLike } from '../lib/library';
-  import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom } from '../lib/api';
+  import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom, openExternal, setSleepTimer } from '../lib/api';
   import { artUrl, cachedArt, esc, fmt, hydrateArt } from '../lib/ui';
   import { mountVisualizer } from '../lib/visualizer';
   import { normalizePerf, onPerf, readPerf, type PerfMode } from '../lib/perf';
@@ -352,20 +370,63 @@
     });
   };
   let dragI = -1;
+  let dragLine: HTMLElement | null = null;
+  let dragLineBefore = true;
+  let draggedAt = 0;
+  const clearQDrop = () => {
+    dragLine?.classList.remove('drop-before', 'drop-after');
+    dragLine = null;
+  };
+  const dropTarget = (from: number, row: number, before: boolean) => {
+    let to = before ? row : row + 1;
+    if (from < to) to -= 1;
+    return to;
+  };
   qList.addEventListener('dragstart', (e) => {
     const row = (e.target as HTMLElement).closest<HTMLElement>('.qrow');
     if (!row) return;
     dragI = +row.dataset.i!;
+    row.classList.add('dragging');
     e.dataTransfer!.effectAllowed = 'move';
+    e.dataTransfer!.setData('text/plain', row.dataset.id ?? '');
   });
-  qList.addEventListener('dragover', (e) => e.preventDefault());
+  qList.addEventListener('dragover', (e) => {
+    if (dragI < 0) return;
+    const row = (e.target as HTMLElement).closest<HTMLElement>('.qrow');
+    if (!row) return;
+    e.preventDefault();
+    e.dataTransfer!.dropEffect = 'move';
+    const r = row.getBoundingClientRect();
+    const before = e.clientY < r.top + r.height / 2;
+    if (dragLine && dragLine !== row) dragLine.classList.remove('drop-before', 'drop-after');
+    dragLine = row;
+    dragLineBefore = before;
+    row.classList.toggle('drop-before', before);
+    row.classList.toggle('drop-after', !before);
+  });
+  qList.addEventListener('dragleave', (e) => {
+    if (!qList.contains(e.relatedTarget as Node)) clearQDrop();
+  });
   qList.addEventListener('drop', (e) => {
     e.preventDefault();
-    const row = (e.target as HTMLElement).closest<HTMLElement>('.qrow');
-    if (row && dragI >= 0 && +row.dataset.i! !== dragI) moveInQueue(dragI, +row.dataset.i!);
+    const row = dragLine ?? (e.target as HTMLElement).closest<HTMLElement>('.qrow');
+    if (row && dragI >= 0) {
+      const to = dropTarget(dragI, +row.dataset.i!, dragLine === row ? dragLineBefore : true);
+      if (to !== dragI) moveInQueue(dragI, to);
+    }
+    draggedAt = Date.now();
     dragI = -1;
+    qList.querySelector('.qrow.dragging')?.classList.remove('dragging');
+    clearQDrop();
+  });
+  qList.addEventListener('dragend', (e) => {
+    (e.target as HTMLElement).closest<HTMLElement>('.qrow')?.classList.remove('dragging');
+    dragI = -1;
+    draggedAt = Date.now();
+    clearQDrop();
   });
   qList.addEventListener('click', (e) => {
+    if (Date.now() - draggedAt < 150) return;
     const row = (e.target as HTMLElement).closest<HTMLElement>('.qrow');
     if (!row) return;
     if ((e.target as HTMLElement).closest('[data-qrm]')) {
@@ -375,6 +436,80 @@
     playAt(+row.dataset.i!);
   });
   $('q-clear').onclick = clearUpcoming;
+
+  const sleepBtn = $('q-sleep');
+  const sleepMenu = $('sleep-menu');
+  const sleepStatus = $('sleep-status');
+  let sleepMode: 'off' | 'track' | number = 'off';
+  let sleepUntil = 0;
+  let sleepTick = 0;
+  const paintSleep = () => {
+    const active = sleepMode !== 'off';
+    sleepBtn.classList.toggle('is-on', active);
+    sleepMenu.querySelectorAll<HTMLButtonElement>('[data-sleep]').forEach((b) => {
+      const v = b.dataset.sleep!;
+      const on = v === 'track' ? sleepMode === 'track' : v === '0' ? sleepMode === 'off' : sleepMode === +v;
+      b.classList.toggle('on', on);
+    });
+    if (sleepMode === 'off') {
+      sleepStatus.textContent = 'Off';
+      return;
+    }
+    if (sleepMode === 'track') {
+      sleepStatus.textContent = 'Pauses when this song ends';
+      return;
+    }
+    const left = sleepUntil - Date.now();
+    if (left <= 0) {
+      sleepStatus.textContent = 'Fading out…';
+      return;
+    }
+    const s = Math.ceil(left / 1000);
+    sleepStatus.textContent = `Pauses in ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const stopSleepTick = () => {
+    if (sleepTick) clearInterval(sleepTick);
+    sleepTick = 0;
+  };
+  const resetSleep = () => {
+    sleepMode = 'off';
+    sleepUntil = 0;
+    stopSleepTick();
+    paintSleep();
+  };
+  const chooseSleep = (minutes: number | null, endOfTrack: boolean) => {
+    stopSleepTick();
+    sleepMode = endOfTrack ? 'track' : minutes ? minutes : 'off';
+    sleepUntil = typeof sleepMode === 'number' ? Date.now() + sleepMode * 60000 : 0;
+    if (sleepMode !== 'off') {
+      sleepTick = window.setInterval(() => {
+        if (typeof sleepMode === 'number' && Date.now() >= sleepUntil + 7000) {
+          resetSleep();
+          return;
+        }
+        paintSleep();
+      }, 1000);
+    }
+    paintSleep();
+    void setSleepTimer(minutes, endOfTrack).catch(() => resetSleep());
+  };
+  sleepBtn.onclick = () => {
+    const open = sleepMenu.classList.toggle('hidden') === false;
+    sleepBtn.setAttribute('aria-expanded', String(open));
+    paintSleep();
+  };
+  sleepMenu.querySelectorAll<HTMLButtonElement>('[data-sleep]').forEach((b) => {
+    b.addEventListener('click', () => {
+      const v = b.dataset.sleep!;
+      if (v === 'track') chooseSleep(null, true);
+      else if (v === '0') chooseSleep(null, false);
+      else chooseSleep(+v, false);
+    });
+  });
+  if (isTauri) {
+    void listen('sleep-finished', () => resetSleep()).catch(() => {});
+  }
+  paintSleep();
   qMore.addEventListener('click', async () => {
     const btn = qMore as HTMLButtonElement;
     if (btn.disabled) return;
@@ -408,6 +543,23 @@
     $('p-artist').textContent = msg.includes('no playable stream') ? 'Playback failed, try another song' : 'Something went wrong';
   });
 
+  const providerHtml = (l: { custom: boolean; provider: string }) => {
+    if (l.custom) return 'Your lyrics';
+    const raw = l.provider === 'LrcLib' ? 'LRCLIB' : l.provider || 'LRCLIB';
+    const name = raw;
+    if (name === 'Lastwave Lyrics') {
+      return 'Lyrics from <a href="https://clashgram.org" target="_blank" rel="noreferrer" data-lastwave-link class="underline hover:text-on-surface">Lastwave Lyrics</a>';
+    }
+    return `Lyrics from ${esc(name)}`;
+  };
+  const paintProvider = (l: { custom: boolean; provider: string }) => {
+    const html = providerHtml(l);
+    for (const id of ['ly-provider', 'lf-provider', 'fpl-provider']) {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = html;
+    }
+  };
+
   async function loadLyrics() {
     const track = current();
     if (!track || lyricsFor === track.id) return;
@@ -436,19 +588,19 @@
       } else if (l.synced) {
         lines = parseLrc(l.synced).map((x) => ({ ...x, t: x.t + off }));
       } else if (l.plain) {
-        $('ly-provider').textContent = l.custom ? 'Your lyrics' : `Lyrics from ${l.provider || 'LrcLib'}`;
+        paintProvider(l);
         body.innerHTML = l.plain.split('\n').map((x) => `<p>${esc(x)}</p>`).join('');
         lfBody.innerHTML = l.plain.split('\n').map((x) => `<p class="lyric">${esc(x)}</p>`).join('');
-        fplBody.innerHTML = l.plain.split('\n').map((x) => `<p>${esc(x)}</p>`).join('');
+        fplBody.innerHTML = l.plain.split('\n').map((x) => `<p class="lyric">${esc(x)}</p>`).join('');
         return;
       } else {
-        $('ly-provider').textContent = l.custom ? 'Your lyrics' : `Lyrics from ${l.provider || 'LrcLib'}`;
+        paintProvider(l);
         body.innerHTML = '<p class="text-on-surface-variant">No lyrics for this one. Hit the pencil to write your own.</p>';
         lfBody.innerHTML = '';
         fplBody.innerHTML = '';
         return;
       }
-      $('ly-provider').textContent = l.custom ? 'Your lyrics' : `Lyrics from ${l.provider || 'LrcLib'}`;
+      paintProvider(l);
       paintLines();
     } catch {
       if (gen !== lyricsGen) return;
@@ -462,6 +614,14 @@
       fplBody.innerHTML = '';
     }
   }
+
+  document.addEventListener('click', (e) => {
+    const link = (e.target as HTMLElement).closest<HTMLElement>('[data-lastwave-link]');
+    if (!link) return;
+    e.preventDefault();
+    if (isTauri) void openExternal('https://clashgram.org').catch(() => {});
+    else window.open('https://clashgram.org', '_blank', 'noreferrer');
+  });
 
   const paintLines = () => {
     const render = (el: HTMLElement, big: boolean) => {

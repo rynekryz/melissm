@@ -15,7 +15,7 @@ import Layout from '../layouts/Layout.astro';
   <div id="p-tracks" class="space-y-1"></div>
 </Layout>
 <script>
-  import { fetchPlaylistTracks, getPlaylists, initLibrary, removeFromPlaylist, renamePlaylist } from '../lib/library';
+  import { fetchPlaylistTracks, getPlaylists, initLibrary, movePlaylistTrack, removeFromPlaylist, renamePlaylist } from '../lib/library';
   import { playQueue, type Track } from '../lib/player';
   import { promptDialog, renderTracks } from '../lib/ui';
   import { navigate } from 'astro:transitions/client';
@@ -40,17 +40,34 @@ import Layout from '../layouts/Layout.astro';
       document.title = `${meta.name} · Melissm`;
     }
     let tracks: Track[] = [];
-    const draw = async () => {
-      const next = await fetchPlaylistTracks(id);
-      if (run !== seq || !list.isConnected) return;
-      tracks = next;
+    const paint = () => {
       countEl.textContent = `${tracks.length} song${tracks.length === 1 ? '' : 's'}`;
       renderTracks(list, tracks, {
         onRemove: (t) => {
           void removeFromPlaylist(id, t.id).then(draw);
         },
+        onReorder: (from, to) => {
+          void reorder(from, to);
+        },
       });
     };
+    async function reorder(from: number, to: number) {
+      if (from === to) return;
+      const [moved] = tracks.splice(from, 1);
+      tracks.splice(to, 0, moved);
+      paint();
+      try {
+        await movePlaylistTrack(id, from, to);
+      } catch {
+        await draw();
+      }
+    }
+    async function draw() {
+      const next = await fetchPlaylistTracks(id);
+      if (run !== seq || !list.isConnected) return;
+      tracks = next;
+      paint();
+    }
     playAll.addEventListener('click', () => tracks.length && playQueue(tracks, 0));
     renameBtn.addEventListener('click', async () => {
       const name = await promptDialog('Rename playlist', nameEl.textContent ?? '', 'Save');

@@ -83,6 +83,30 @@ fn row_track(r: &rusqlite::Row) -> rusqlite::Result<Track> {
     })
 }
 
+fn shift_up(tx: &rusqlite::Transaction<'_>, pid: i64, target: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE playlist_tracks SET pos = pos + 1000000 WHERE pid = ? AND pos >= ?",
+        params![pid, target],
+    )?;
+    tx.execute(
+        "UPDATE playlist_tracks SET pos = pos - 999999 WHERE pid = ? AND pos >= ?",
+        params![pid, target + 1000000],
+    )?;
+    Ok(())
+}
+
+fn shift_down(tx: &rusqlite::Transaction<'_>, pid: i64, removed: i64) -> rusqlite::Result<()> {
+    tx.execute(
+        "UPDATE playlist_tracks SET pos = pos + 1000000 WHERE pid = ? AND pos > ? AND pos < 1000000",
+        params![pid, removed],
+    )?;
+    tx.execute(
+        "UPDATE playlist_tracks SET pos = pos - 1000001 WHERE pid = ? AND pos >= ? AND pos < 2000000",
+        params![pid, removed + 1000000],
+    )?;
+    Ok(())
+}
+
 impl Store {
     pub fn new() -> Self {
         let shm = std::path::Path::new("/dev/shm").is_dir();
@@ -135,7 +159,8 @@ impl Store {
             let _ = conn.execute(&format!("ALTER TABLE {table} ADD COLUMN is_explicit INTEGER DEFAULT 0"), []);
         }
         let _ = conn.execute("ALTER TABLE history ADD COLUMN plays INTEGER DEFAULT 1", []);
-        let _ = conn.execute("DELETE FROM settings WHERE key IN ('fusion', 'fusion_ui')", []);
+        let _ = conn.execute("DELETE FROM settings WHERE key IN ('fusion', 'fusion_ui', 'lyr_netease')", []);
+        let _ = conn.execute("DELETE FROM lyrics_cache WHERE json LIKE '%\"provider\":\"NetEase\"%'", []);
         Self { conn: Mutex::new(conn), dirty: AtomicBool::new(false), last_ts: AtomicI64::new(0), work }
     }
 
@@ -351,59 +376,56 @@ impl Store {
 
     pub fn playlist_add(&self, pid: i64, t: &Track, after_id: Option<&str>) {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(mut stmt) = conn.prepare(&format!(
-            "SELECT {} FROM playlist_tracks WHERE pid = ? ORDER BY pos",
-            tcols()
-        )) else {
-            return;
-        };
-        let Ok(iter) = stmt.query_map(params![pid], row_track) else {
-            return;
-        };
-        let Ok(mut rows) = iter.collect::<rusqlite::Result<Vec<Track>>>() else {
-            return;
-        };
-        drop(stmt);
-        rows.retain(|x| x.id != t.id);
-        let at = after_id
-            .and_then(|aid| rows.iter().position(|x| x.id == aid))
-            .map(|i| i + 1)
-            .unwrap_or(rows.len())
-            .min(rows.len());
-        rows.insert(at, t.clone());
-        let Ok(tx) = conn.unchecked_transaction() else {
-            return;
-        };
-        if tx.execute("DELETE FROM playlist_tracks WHERE pid = ?", params![pid]).is_err() {
-            return;
-        }
-        let Ok(mut stmt) = tx.prepare(
-            "INSERT INTO playlist_tracks(pid, pos, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        ) else {
-            return;
-        };
-        for (i, x) in rows.iter().enumerate() {
-            if stmt
-                .execute(params![
-                    pid,
-                    i as i64 + 1,
-                    x.id,
-                    x.title,
-                    x.artist,
-                    x.album,
-                    x.duration,
-                    x.thumbnail,
-                    x.artist_id,
-                    x.is_album as i64,
-                    x.explicit as i64
-                ])
-                .is_err()
-            {
+        let Ok(tx) = conn.unchecked_transaction() else { return };
+        let existing: Option<i64> = tx
+            .query_row("SELECT pos FROM playlist_tracks WHERE pid = ? AND id = ?", params![pid, t.id], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        if let Some(p) = existing {
+            if tx.execute("DELETE FROM playlist_tracks WHERE pid = ? AND pos = ?", params![pid, p]).is_err() {
+                return;
+            }
+            if shift_down(&tx, pid, p).is_err() {
                 return;
             }
         }
-        drop(stmt);
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM playlist_tracks WHERE pid = ?", params![pid], |r| r.get(0)).unwrap_or(0);
+        let target = after_id
+            .and_then(|aid| {
+                tx.query_row("SELECT pos FROM playlist_tracks WHERE pid = ? AND id = ?", params![pid, aid], |r| r.get(0))
+                    .optional()
+                    .ok()
+                    .flatten()
+            })
+            .map(|p: i64| p + 1)
+            .unwrap_or(count + 1)
+            .min(count + 1);
+        if shift_up(&tx, pid, target).is_err() {
+            return;
+        }
+        if tx
+            .execute(
+                "INSERT INTO playlist_tracks(pid, pos, id, title, artist, album, duration, thumbnail, artist_id, is_album, is_explicit)
+                 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    pid,
+                    target,
+                    t.id,
+                    t.title,
+                    t.artist,
+                    t.album,
+                    t.duration,
+                    t.thumbnail,
+                    t.artist_id,
+                    t.is_album as i64,
+                    t.explicit as i64
+                ],
+            )
+            .is_err()
+        {
+            return;
+        }
         if tx.commit().is_ok() {
             drop(conn);
             self.touch();
@@ -412,20 +434,63 @@ impl Store {
 
     pub fn playlist_remove(&self, pid: i64, track_id: &str) {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        let pos: Option<i64> = conn
+        let Ok(tx) = conn.unchecked_transaction() else { return };
+        let pos: Option<i64> = tx
             .query_row("SELECT pos FROM playlist_tracks WHERE pid = ? AND id = ?", params![pid, track_id], |r| r.get(0))
             .optional()
             .ok()
             .flatten();
         if let Some(p) = pos {
-            let _ = conn.execute("DELETE FROM playlist_tracks WHERE pid = ? AND pos = ?", params![pid, p]);
-            let _ = conn.execute(
-                "UPDATE playlist_tracks SET pos = pos - 1 WHERE pid = ? AND pos > ?",
-                params![pid, p],
-            );
+            if tx.execute("DELETE FROM playlist_tracks WHERE pid = ? AND pos = ?", params![pid, p]).is_err() {
+                return;
+            }
+            if shift_down(&tx, pid, p).is_err() {
+                return;
+            }
         }
-        drop(conn);
-        self.touch();
+        if pos.is_some() && tx.commit().is_ok() {
+            drop(conn);
+            self.touch();
+        }
+    }
+
+    pub fn playlist_move(&self, pid: i64, from: usize, to: usize) -> bool {
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(tx) = conn.unchecked_transaction() else { return false };
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM playlist_tracks WHERE pid = ?", params![pid], |r| r.get(0)).unwrap_or(0);
+        if from == to || from >= count as usize || to >= count as usize {
+            return false;
+        }
+        let src = from as i64 + 1;
+        let dst = to as i64 + 1;
+        if tx
+            .execute("UPDATE playlist_tracks SET pos = -1000000000 - pos WHERE pid = ? AND pos = ?", params![pid, src])
+            .is_err()
+        {
+            return false;
+        }
+        if shift_down(&tx, pid, src).is_err() {
+            return false;
+        }
+        if shift_up(&tx, pid, dst).is_err() {
+            return false;
+        }
+        if tx
+            .execute(
+                "UPDATE playlist_tracks SET pos = ? WHERE pid = ? AND pos = -1000000000 - ?",
+                params![dst, pid, src],
+            )
+            .is_err()
+        {
+            return false;
+        }
+        if tx.commit().is_ok() {
+            drop(conn);
+            self.touch();
+            true
+        } else {
+            false
+        }
     }
 
     pub fn custom_lyrics(&self, id: &str) -> Option<String> {
@@ -605,6 +670,9 @@ impl Store {
             );
         }
         for (k, v) in &data.settings {
+            if matches!(k.as_str(), "lyr_netease" | "fusion" | "fusion_ui") {
+                continue;
+            }
             let _ = tx.execute(
                 "INSERT OR REPLACE INTO settings(key, value) VALUES(?, ?)",
                 params![k, v],
