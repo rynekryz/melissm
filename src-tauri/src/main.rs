@@ -66,6 +66,7 @@ struct AppState {
     queue: Mutex<QueueState>,
     position: Mutex<f64>,
     quality: Mutex<String>,
+    discord_lyric: Mutex<(String, String)>,
     tags: AtomicU64,
     preload_gen: AtomicU64,
     queue_gen: AtomicU64,
@@ -987,6 +988,27 @@ fn set_discord_rp(state: State<'_, AppState>, enabled: bool) {
 }
 
 #[tauri::command]
+fn discord_set_lyric(app: AppHandle, state: State<'_, AppState>, id: String, text: String) {
+    let mut stored = state.discord_lyric.lock().unwrap_or_else(|e| e.into_inner());
+    if stored.0 == id && stored.1 == text {
+        return;
+    }
+    *stored = (id, text);
+    drop(stored);
+    discord_refresh(&app);
+}
+
+#[tauri::command]
+fn discord_get_lyric(state: State<'_, AppState>, id: String) -> String {
+    let stored = state.discord_lyric.lock().unwrap_or_else(|e| e.into_inner());
+    if stored.0 == id {
+        stored.1.clone()
+    } else {
+        String::new()
+    }
+}
+
+#[tauri::command]
 fn set_profile_name(state: State<'_, AppState>, name: String) {
     let name = name.trim().trim_start_matches('@').trim();
     state.store.set_setting("profile_name", name);
@@ -1827,6 +1849,7 @@ fn main() {
                 queue: Mutex::new(queue_state),
                 position: Mutex::new(position),
                 quality: Mutex::new(store.setting("quality").unwrap_or_else(|| "max".into())),
+                discord_lyric: Mutex::new((String::new(), String::new())),
                 tags: AtomicU64::new(1),
                 preload_gen: AtomicU64::new(0),
                 queue_gen: AtomicU64::new(0),
@@ -1893,7 +1916,7 @@ fn main() {
             search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, load_more_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
-            set_window_visible, set_quality, set_discord_rp, set_profile_name, get_settings, set_speed, set_pitch, set_eq, set_reverb, set_crossfade, set_autoload, set_restore_queue, set_sleep_timer,
+            set_window_visible, set_quality, set_discord_rp, discord_set_lyric, discord_get_lyric, set_profile_name, get_settings, set_speed, set_pitch, set_eq, set_reverb, set_crossfade, set_autoload, set_restore_queue, set_sleep_timer,
             cache_info, cached_tracks, uncache_song, cached_arts, cache_clear, network_ok,
             storage_stats, storage_clear_audio, storage_clear_art, storage_optimize, set_auto_clean,
             set_visualizer, set_perf, set_cache_enabled, set_cache_limit, set_visualizer_active,

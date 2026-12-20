@@ -228,6 +228,13 @@ import Layout from '../layouts/Layout.astro';
       <button id="lyr-offset-reset" class="chip">Reset</button>
       <span id="lyr-offset-label" class="w-14 text-sm tabular-nums text-on-surface-variant">0.0s</span>
     </div>
+    <div class="mt-6 flex items-center justify-between gap-4">
+      <div>
+        <p class="font-medium">No space on lyrics</p>
+        <p class="text-sm text-on-surface-variant">idk for fun lol, it was a bug btw</p>
+      </div>
+      <button id="lyr-nospace-toggle" class="switch shrink-0" data-on="false"><span class="knob"></span></button>
+    </div>
   </section>
 
   <section class="mb-6 max-w-3xl rounded-[28px] bg-surface-container p-6">
@@ -252,7 +259,7 @@ import Layout from '../layouts/Layout.astro';
           <div class="min-w-0 flex-1">
             <p id="discord-preview-title" class="discord-title">Nothing playing</p>
             <p id="discord-preview-meta" class="discord-sub">Play a song to preview</p>
-            <p id="discord-preview-album" class="discord-sub">Album appears here</p>
+            <p id="discord-preview-lyric" class="discord-sub"></p>
             <div class="discord-progress">
               <span id="discord-preview-current" class="discord-time">00:00</span>
               <span class="discord-bar"><span id="discord-preview-progress" class="discord-bar-fill" style="width:0%"></span></span>
@@ -261,13 +268,22 @@ import Layout from '../layouts/Layout.astro';
           </div>
         </div>
       </div>
-      <div class="flex min-w-0 flex-1 items-center justify-between gap-5">
-        <div class="min-w-0">
-          <p class="font-medium">Discord Rich Presence</p>
-          <p class="mt-1 text-sm text-on-surface-variant">Shows your name, the song, artist and album art on your profile. Keep Discord open.</p>
-          <p id="discord-status" class="mt-2 text-xs text-on-surface-variant"></p>
+      <div class="flex min-w-0 flex-1 flex-col justify-center gap-5">
+        <div class="flex items-center justify-between gap-5">
+          <div class="min-w-0">
+            <p class="font-medium">Discord Rich Presence</p>
+            <p class="mt-1 text-sm text-on-surface-variant">Shows your name, the song, artist and album art on your profile. Keep Discord open.</p>
+            <p id="discord-status" class="mt-2 text-xs text-on-surface-variant"></p>
+          </div>
+          <button id="discord-toggle" class="switch shrink-0" data-on="true"><span class="knob"></span></button>
         </div>
-        <button id="discord-toggle" class="switch shrink-0" data-on="true"><span class="knob"></span></button>
+        <div class="flex items-center justify-between gap-5">
+          <div class="min-w-0">
+            <p class="font-medium">Lyrics on Discord</p>
+            <p class="mt-1 text-sm text-on-surface-variant">Show the current lyric line on your profile when available. Off by default.</p>
+          </div>
+          <button id="discord-lyrics-toggle" class="switch shrink-0" data-on="false"><span class="knob"></span></button>
+        </div>
       </div>
     </div>
   </section>
@@ -581,7 +597,7 @@ import Layout from '../layouts/Layout.astro';
 <script>
   import { listen } from '@tauri-apps/api/event';
   import { loadOpts, saveOpts, pushTheme, applyScaleSoon, type ThemeOpts } from '../lib/theme';
-  import { getSettings, isTauri, lyricsSetOffset, lyricsSetProvider, openExternal, setAutoClean, setAutoload, setCacheEnabled, setCacheLimit, setDiscordRp, setHideExplicit, setPanelClose, setPerf, setRestoreQueue, setReverb, setSpeed, setPitch, setEq, setVisualizer, storageClearArt, storageClearAudio, storageOptimize, storageStats, systemScale, type StorageStats } from '../lib/api';
+  import { getDiscordLyric, getSettings, isTauri, lyricsSetOffset, lyricsSetProvider, openExternal, setAutoClean, setAutoload, setCacheEnabled, setCacheLimit, setDiscordRp, setHideExplicit, setPanelClose, setPerf, setRestoreQueue, setReverb, setSpeed, setPitch, setEq, setVisualizer, storageClearArt, storageClearAudio, storageOptimize, storageStats, systemScale, type StorageStats } from '../lib/api';
   import { applyPerf, normalizePerf, type PerfMode } from '../lib/perf';
   import { exportBackup, restoreBackup } from '../lib/backup';
   import { getQuality, getVolume, setVolume, setQuality, setCrossfade, subscribe, type PlayerState, type Quality } from '../lib/player';
@@ -655,6 +671,7 @@ import Layout from '../layouts/Layout.astro';
     const artQualityGroup = document.getElementById('art-quality-group')!;
     const explicitToggle = document.getElementById('explicit-toggle')!;
     const discordToggle = document.getElementById('discord-toggle')!;
+    const discordLyricsToggle = document.getElementById('discord-lyrics-toggle')!;
     const discordStatus = document.getElementById('discord-status')!;
     const discordPreview = document.getElementById('discord-preview')!;
     const discordPreviewHead = document.getElementById('discord-preview-head')!;
@@ -662,7 +679,7 @@ import Layout from '../layouts/Layout.astro';
     const discordPreviewArtFallback = document.getElementById('discord-preview-art-fallback')!;
     const discordPreviewTitle = document.getElementById('discord-preview-title')!;
     const discordPreviewMeta = document.getElementById('discord-preview-meta')!;
-    const discordPreviewAlbum = document.getElementById('discord-preview-album')!;
+    const discordPreviewLyric = document.getElementById('discord-preview-lyric')!;
     const discordPreviewCurrent = document.getElementById('discord-preview-current')!;
     const discordPreviewDuration = document.getElementById('discord-preview-duration')!;
     const discordPreviewProgress = document.getElementById('discord-preview-progress')!;
@@ -681,6 +698,7 @@ import Layout from '../layouts/Layout.astro';
     const lyrOffsetSlider = document.getElementById('lyr-offset-slider')!;
     const lyrOffsetInput = document.getElementById('lyr-offset-input') as HTMLInputElement;
     const lyrOffsetLabel = document.getElementById('lyr-offset-label')!;
+    const lyrNoSpaceToggle = document.getElementById('lyr-nospace-toggle')!;
     const swatch = document.getElementById('source-swatch')!;
 
     let opts: ThemeOpts = loadOpts();
@@ -885,11 +903,29 @@ import Layout from '../layouts/Layout.astro';
       const total = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
       return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
     };
-    const discordQuality = (quality: Quality) =>
-      quality === 'max' ? 'Max' : quality === 'high' ? 'High' : quality === 'low' ? 'Low' : 'Auto';
     let previewArt = '';
+    let previewLyric = '';
+    let previewLyricId = '';
+    const applyPreviewLyric = (id: string, line: string) => {
+      if (id !== previewLyricId) return;
+      previewLyric = line;
+      discordPreviewLyric.textContent = line || '♪♪♪';
+    };
+    const onDiscordLyric = (e: Event) => {
+      const detail = (e as CustomEvent<{ id: string; line: string }>).detail;
+      if (detail) applyPreviewLyric(detail.id, detail.line);
+    };
+    window.addEventListener('melissm:discord-lyric', onDiscordLyric);
     const paintDiscordPreview = (s: PlayerState) => {
       const track = s.tracks[s.index];
+      const trackId = track?.id ?? '';
+      if (trackId !== previewLyricId) {
+        previewLyricId = trackId;
+        previewLyric = '';
+        if (isTauri && trackId) {
+          void getDiscordLyric(trackId).then((line) => applyPreviewLyric(trackId, line)).catch(() => {});
+        }
+      }
       const name = getProfile().name.trim().replace(/^@+/, '');
       const tag = name ? `@${name}` : '';
       const duration = track ? s.duration || track.duration || 0 : 0;
@@ -897,8 +933,8 @@ import Layout from '../layouts/Layout.astro';
       const art = track?.thumbnail || '';
       discordPreviewHead.textContent = tag ? `Listening to Melissm • ${tag}` : 'Listening to Melissm';
       discordPreviewTitle.textContent = track ? track.title : 'Nothing playing';
-      discordPreviewMeta.textContent = track ? `${track.artist || 'Unknown artist'} · ${discordQuality(s.quality)}` : 'Play a song to preview';
-      discordPreviewAlbum.textContent = track ? track.album || track.title : 'Album appears here';
+      discordPreviewMeta.textContent = track ? track.artist || 'Unknown artist' : 'Play a song to preview';
+      discordPreviewLyric.textContent = track ? previewLyric || '♪♪♪' : '';
       discordPreviewCurrent.textContent = discordTime(position);
       discordPreviewDuration.textContent = discordTime(duration);
       discordPreviewProgress.style.width = `${duration > 0 ? Math.min(100, (position / duration) * 100) : 0}%`;
@@ -926,7 +962,10 @@ import Layout from '../layouts/Layout.astro';
       discordPreview.classList.toggle('is-off', !on);
     };
     const offDiscordPreview = subscribe(paintDiscordPreview);
-    document.addEventListener('astro:before-swap', () => offDiscordPreview(), { once: true });
+    document.addEventListener('astro:before-swap', () => {
+      offDiscordPreview();
+      window.removeEventListener('melissm:discord-lyric', onDiscordLyric);
+    }, { once: true });
     const settingsReady = getSettings().then((s) => {
       autoloadToggle.dataset.on = String(s.autoload !== '0');
       restoreToggle.dataset.on = String(s.restore_queue !== '0');
@@ -1006,6 +1045,16 @@ import Layout from '../layouts/Layout.astro';
       discordToggle.dataset.on = String(on);
       void setDiscordRp(on);
       paintDiscord();
+    });
+    const paintDiscordLyrics = () => {
+      discordLyricsToggle.dataset.on = String(localStorage.getItem('melissm.discord_lyrics') === '1');
+    };
+    paintDiscordLyrics();
+    discordLyricsToggle.addEventListener('click', () => {
+      const on = discordLyricsToggle.dataset.on !== 'true';
+      localStorage.setItem('melissm.discord_lyrics', on ? '1' : '0');
+      discordLyricsToggle.dataset.on = String(on);
+      window.dispatchEvent(new Event('melissm:discord-lyrics'));
     });
     panelToggle.addEventListener('click', () => {
       const on = (panelToggle.dataset.on ?? 'true') !== 'true';
@@ -1260,6 +1309,12 @@ import Layout from '../layouts/Layout.astro';
       localStorage.removeItem('melissm.lyrics_offset');
       void lyricsSetOffset(0);
       window.dispatchEvent(new Event('melissm:lyr-offset'));
+      localStorage.removeItem('melissm.lyrics_no_space');
+      lyrNoSpaceToggle.dataset.on = 'false';
+      window.dispatchEvent(new Event('melissm:lyrics-no-space'));
+      localStorage.removeItem('melissm.discord_lyrics');
+      discordLyricsToggle.dataset.on = 'false';
+      window.dispatchEvent(new Event('melissm:discord-lyrics'));
       eq = readEq();
       opts = { mode: 'auto', scheme: 'tonal-spot', source: { wallpaper: null }, blur: true, scale: 'dynamic' };
       void commit();
@@ -1322,6 +1377,16 @@ import Layout from '../layouts/Layout.astro';
     };
     lyrOffsetInput.addEventListener('input', () => commitLyrOffset(+lyrOffsetInput.value));
     document.getElementById('lyr-offset-reset')!.addEventListener('click', () => commitLyrOffset(0));
+    const paintLyrNoSpace = () => {
+      lyrNoSpaceToggle.dataset.on = String(localStorage.getItem('melissm.lyrics_no_space') === '1');
+    };
+    paintLyrNoSpace();
+    lyrNoSpaceToggle.addEventListener('click', () => {
+      const on = lyrNoSpaceToggle.dataset.on !== 'true';
+      localStorage.setItem('melissm.lyrics_no_space', on ? '1' : '0');
+      lyrNoSpaceToggle.dataset.on = String(on);
+      window.dispatchEvent(new Event('melissm:lyrics-no-space'));
+    });
     lyrLrclib.addEventListener('click', () => {
       const on = !lyrLrclib.classList.contains('on');
       lyrLrclib.classList.toggle('on', on);

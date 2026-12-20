@@ -110,13 +110,13 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
 
   const loop = (now: number) => {
     frame = 0;
-    if (!active || (perf !== 'max' && !decaying)) return;
+    if (!active || (perf === 'battery' && !decaying)) return;
     if (!lastFrame) lastFrame = now;
     const dt = Math.min(0.05, (now - lastFrame) / 1000);
     lastFrame = now;
     smooth(dt);
     draw();
-    if (perf === 'max') frame = requestAnimationFrame(loop);
+    if (perf !== 'battery') frame = requestAnimationFrame(loop);
     else if (level.some((v) => v > 0)) frame = requestAnimationFrame(loop);
     else decaying = false;
   };
@@ -133,7 +133,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
   const sync = () => {
     const next = config.enabled && open && !document.hidden && !reduced.matches && isTauri;
     if (next === active) {
-      if (active && (perf === 'max' || decaying)) startLoop();
+      if (active && (perf !== 'battery' || decaying)) startLoop();
       else stopLoop();
       return;
     }
@@ -147,7 +147,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
         target.fill(0);
         decaying = level.some((v) => v > 0);
       }
-      if (perf === 'max' || decaying) startLoop();
+      if (perf !== 'battery' || decaying) startLoop();
       else draw();
     } else {
       stopLoop();
@@ -158,7 +158,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
     if (mode === perf) return;
     perf = mode;
     if (!active) return;
-    if (mode === 'max' || decaying) startLoop();
+    if (mode !== 'battery' || decaying) startLoop();
     else {
       stopLoop();
       draw();
@@ -187,7 +187,7 @@ export function mountVisualizer(canvas: HTMLCanvasElement) {
       const dt = lastBand ? Math.min(0.05, (now - lastBand) / 1000) : 1 / 60;
       lastBand = now;
       decaying = false;
-      if (perf !== 'max') {
+      if (perf === 'battery') {
         if (frame) stopLoop();
         smooth(dt);
         draw();

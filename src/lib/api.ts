@@ -14,6 +14,8 @@ export const search = (query: string) => invoke<Track[]>('search', { query });
 export const suggestions = (input: string) => invoke<string[]>('suggestions', { input });
 export const setHideExplicit = (enabled: boolean) => invoke('set_hide_explicit', { enabled });
 export const setDiscordRp = (enabled: boolean) => invoke('set_discord_rp', { enabled });
+export const setDiscordLyric = (id: string, text: string) => invoke('discord_set_lyric', { id, text });
+export const getDiscordLyric = (id: string) => invoke<string>('discord_get_lyric', { id });
 export const setProfileName = (name: string) => invoke('set_profile_name', { name });
 export const openExternal = (url: string) => invoke('open_external', { url });
 export const loadMoreQueue = () => invoke<boolean>('load_more_queue');

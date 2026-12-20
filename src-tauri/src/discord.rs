@@ -21,7 +21,9 @@ const APP_ID: &str = "1584120291288948798";
 const ICON: &str = "https://raw.githubusercontent.com/rynekryz/melissm/main/icons/icon-512.png";
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_TEXT: usize = 128;
+const LYRIC_PLACEHOLDER: &str = "♪♪♪";
 const PUSH_INTERVAL: Duration = Duration::from_secs(15);
+const LYRIC_INTERVAL: Duration = Duration::from_secs(5);
 const CLEAR_DELAY: Duration = Duration::from_secs(5);
 const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 const SEEK_TOLERANCE: f64 = 2.0;
@@ -65,12 +67,11 @@ struct Snapshot {
     id: String,
     title: String,
     artist: String,
-    album: String,
+    lyric: String,
     thumbnail: String,
     duration: f64,
     position: f64,
     playing: bool,
-    quality: String,
     profile: String,
 }
 
@@ -80,6 +81,8 @@ struct Worker {
     conn: Option<Connection>,
     last: Option<Snapshot>,
     payload: Option<String>,
+    pending: Option<Snapshot>,
+    last_set: Option<Instant>,
     clear_at: Option<Instant>,
     next_heartbeat: Instant,
     next_retry: Instant,
@@ -96,6 +99,8 @@ impl Worker {
             conn: None,
             last: None,
             payload: None,
+            pending: None,
+            last_set: None,
             clear_at: None,
             next_heartbeat: now,
             next_retry: now,
@@ -145,25 +150,36 @@ impl Worker {
             return;
         }
         let previous = self.last.replace(snapshot.clone());
-        let changed = match &previous {
+        let core_changed = match &previous {
             Some(prev) => {
                 prev.id != snapshot.id
-                    || prev.quality != snapshot.quality
                     || prev.playing != snapshot.playing
                     || (snapshot.playing && (snapshot.position - prev.position).abs() > SEEK_TOLERANCE)
             }
             None => true,
         };
+        let lyric_changed = previous.as_ref().map_or(false, |prev| prev.lyric != snapshot.lyric);
         if !snapshot.playing {
+            self.pending = None;
             if self.payload.is_some() && self.clear_at.is_none() {
                 self.clear_at = Some(Instant::now() + CLEAR_DELAY);
             }
             return;
         }
         self.clear_at = None;
-        if changed || self.payload.is_none() {
-            self.set_activity(&snapshot);
+        if !core_changed && !lyric_changed && self.payload.is_some() {
+            return;
         }
+        if !core_changed && lyric_changed {
+            let ready = matches!(self.last_set, None)
+                || self.last_set.is_some_and(|t| Instant::now().duration_since(t) >= LYRIC_INTERVAL);
+            if !ready {
+                self.pending = Some(snapshot);
+                return;
+            }
+        }
+        self.pending = None;
+        self.set_activity(&snapshot);
     }
 
     fn tick(&mut self) {
@@ -175,6 +191,13 @@ impl Worker {
             if now >= clear {
                 self.clear_now();
                 return;
+            }
+        }
+        if self.pending.is_some()
+            && (matches!(self.last_set, None) || self.last_set.is_some_and(|t| now.duration_since(t) >= LYRIC_INTERVAL))
+        {
+            if let Some(snapshot) = self.pending.take() {
+                self.set_activity(&snapshot);
             }
         }
         if let Some(payload) = self.payload.clone() {
@@ -190,6 +213,7 @@ impl Worker {
     fn set_activity(&mut self, snapshot: &Snapshot) {
         let payload = activity_command(snapshot);
         self.payload = Some(payload.clone());
+        self.last_set = Some(Instant::now());
         self.send_payload(&payload);
         self.next_heartbeat = Instant::now() + PUSH_INTERVAL;
     }
@@ -224,6 +248,7 @@ impl Worker {
     }
 
     fn clear_now(&mut self) {
+        self.pending = None;
         if let Some(conn) = self.conn.as_mut() {
             if let Err(e) = conn.clear() {
                 crate::log::line(&format!("discord clear failed: {e}"));
@@ -346,19 +371,20 @@ fn snapshot(app: &AppHandle) -> Option<Snapshot> {
     };
     let playing = state.info.lock().unwrap_or_else(|e| e.into_inner()).playing;
     let position = *state.position.lock().unwrap_or_else(|e| e.into_inner());
-    let quality = state.quality.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let profile = state.store.setting("profile_name").unwrap_or_default();
-    let (id, title, artist, album, thumbnail, duration) = match track {
+    let (id, title, artist, thumbnail, duration, explicit) = match track {
         Some(track) => (
             track.id,
             track.title,
             track.artist,
-            track.album,
             track.thumbnail,
             track.duration.max(0.0),
+            track.explicit,
         ),
-        None => (String::new(), String::new(), String::new(), String::new(), String::new(), 0.0),
+        None => (String::new(), String::new(), String::new(), String::new(), 0.0, false),
     };
+    let stored = state.discord_lyric.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let lyric = if explicit || stored.0 != id { String::new() } else { stored.1 };
     let position = if duration > 0.0 {
         position.clamp(0.0, duration)
     } else {
@@ -370,11 +396,10 @@ fn snapshot(app: &AppHandle) -> Option<Snapshot> {
         id,
         title,
         artist,
-        album,
+        lyric,
         thumbnail,
         duration,
         position,
-        quality,
         profile,
     })
 }
@@ -386,19 +411,13 @@ fn activity_command(snapshot: &Snapshot) -> String {
     } else {
         snapshot.artist.trim().to_string()
     };
-    let quality = match snapshot.quality.as_str() {
-        "max" => "Max",
-        "high" => "High",
-        "low" => "Low",
-        _ => "Auto",
-    };
     let profile = snapshot.profile.trim().trim_start_matches('@').trim();
     let name = if profile.is_empty() {
         "Melissm".to_string()
     } else {
         truncate(&format!("Melissm • @{profile}"), MAX_TEXT)
     };
-    let state_text = truncate(&format!("{artist} · {quality}"), MAX_TEXT);
+    let state_text = truncate(&artist, MAX_TEXT);
     let now = unix_ms();
     let start = now.saturating_sub((snapshot.position.max(0.0) * 1000.0) as u64);
     let duration = (snapshot.duration.max(0.0) * 1000.0) as u64;
@@ -409,11 +428,8 @@ fn activity_command(snapshot: &Snapshot) -> String {
     };
     let thumbnail = snapshot.thumbnail.trim();
     let large_image = if thumbnail.is_empty() { ICON } else { thumbnail };
-    let large_text = if snapshot.album.trim().is_empty() {
-        title.clone()
-    } else {
-        truncate(snapshot.album.trim(), MAX_TEXT)
-    };
+    let lyric = snapshot.lyric.trim();
+    let large_text = if lyric.is_empty() { LYRIC_PLACEHOLDER.to_string() } else { truncate(lyric, MAX_TEXT) };
     let activity = json!({
         "type": 2,
         "name": name,
@@ -515,12 +531,11 @@ mod tests {
             id: "abc".into(),
             title: "Song".into(),
             artist: "Artist".into(),
-            album: "Album".into(),
+            lyric: "Current line".into(),
             thumbnail: String::new(),
             duration: 180.0,
             position: 30.0,
             playing: true,
-            quality: "max".into(),
             profile: String::new(),
         }
     }
@@ -533,7 +548,8 @@ mod tests {
         assert_eq!(activity["type"].as_u64(), Some(2));
         assert_eq!(activity["name"].as_str(), Some("Melissm"));
         assert_eq!(activity["details"].as_str(), Some("Song"));
-        assert_eq!(activity["state"].as_str(), Some("Artist · Max"));
+        assert_eq!(activity["state"].as_str(), Some("Artist"));
+        assert_eq!(activity["assets"]["large_text"].as_str(), Some("Current line"));
         assert_eq!(activity["assets"]["large_image"].as_str(), Some(ICON));
         assert_eq!(activity["assets"]["small_text"].as_str(), Some("Melissm"));
         assert_eq!(activity["buttons"].as_array().map(|b| b.len()), Some(1));
@@ -550,7 +566,15 @@ mod tests {
         let activity = &value["args"]["activity"];
         assert_eq!(activity["name"].as_str(), Some("Melissm • @Ryne"));
         assert_eq!(activity["details"].as_str(), Some("Song"));
-        assert_eq!(activity["state"].as_str(), Some("Artist · Max"));
+        assert_eq!(activity["state"].as_str(), Some("Artist"));
+    }
+
+    #[test]
+    fn empty_lyric_shows_placeholder() {
+        let mut snapshot = sample();
+        snapshot.lyric.clear();
+        let value: Value = serde_json::from_str(&activity_command(&snapshot)).unwrap();
+        assert_eq!(value["args"]["activity"]["assets"]["large_text"].as_str(), Some(LYRIC_PLACEHOLDER));
     }
 
     #[test]

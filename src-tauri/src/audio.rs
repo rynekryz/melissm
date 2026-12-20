@@ -49,7 +49,7 @@ impl Perf {
     fn spectrum_interval(self) -> u64 {
         match self {
             Self::Max => 50_000_000,
-            Self::Balanced => 200_000_000,
+            Self::Balanced => 50_000_000,
             Self::Battery => 33_000_000,
         }
     }
@@ -57,8 +57,8 @@ impl Perf {
     fn poll_ms(self) -> u64 {
         match self {
             Self::Max => 16,
-            Self::Balanced => 200,
-            Self::Battery => 250,
+            Self::Balanced => 16,
+            Self::Battery => 33,
         }
     }
 

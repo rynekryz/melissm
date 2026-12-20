@@ -154,7 +154,7 @@
   import { listen } from '@tauri-apps/api/event';
   import { current, cycleRepeat, next, onError, previous, playAt, removeFromQueue, moveInQueue, clearUpcoming, seek, setVolume, subscribe, toggle, toggleShuffle, type PlayerState } from '../lib/player';
   import { isLiked, refreshHistory, toggleLike } from '../lib/library';
-  import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom, openExternal, setSleepTimer } from '../lib/api';
+  import { getSettings, isTauri, loadMoreQueue, lyrics, lyricsDeleteCustom, lyricsGetCustom, lyricsSaveCustom, openExternal, setDiscordLyric, setSleepTimer } from '../lib/api';
   import { artUrl, cachedArt, esc, fmt, hydrateArt } from '../lib/ui';
   import { mountVisualizer } from '../lib/visualizer';
   import { normalizePerf, onPerf, readPerf, type PerfMode } from '../lib/perf';
@@ -265,6 +265,18 @@
   let fsOpen = false;
   let panelClose = true;
   let lastSynced = '';
+  const DISCORD_LYRIC_KEY = 'melissm.discord_lyrics';
+  const DISCORD_PLACEHOLDER = '♪♪♪';
+  const discordLyricsEnabled = () => localStorage.getItem(DISCORD_LYRIC_KEY) === '1';
+  let discordLyricOk = false;
+  let discordLyricKey = '';
+  const pushDiscordLyric = (id: string, line: string) => {
+    const key = `${id}\u0000${line}`;
+    if (key === discordLyricKey) return;
+    discordLyricKey = key;
+    if (isTauri) void setDiscordLyric(id, line).catch(() => {});
+    window.dispatchEvent(new CustomEvent('melissm:discord-lyric', { detail: { id, line } }));
+  };
   const lycOffset = () => parseFloat(localStorage.getItem('melissm.lyrics_offset') ?? '0') || 0;
   const failedLyricsForCurrent = () => !!current() && current()!.id === lyricsFailId;
   if (isTauri)
@@ -568,6 +580,7 @@
     lyricsFor = track.id;
     lines = [];
     activeLine = -1;
+    discordLyricOk = false;
     isCustom = false;
     lastSynced = '';
     body.innerHTML = '<p class="text-on-surface-variant">Looking for lyrics…</p>';
@@ -579,11 +592,12 @@
       isCustom = l.custom;
       lastSynced = l.synced ?? '';
       const off = lycOffset();
+      const noSpace = localStorage.getItem('melissm.lyrics_no_space') === '1';
       if (l.karaoke) {
         lines = l.karaoke.map((k) => ({
           t: k.start + off,
           text: k.text,
-          words: k.words?.map((w) => ({ w: w.t, s: w.s + off })),
+          words: k.words?.map((w) => ({ w: noSpace ? w.t.replace(/\s+/g, '') : w.t, s: w.s + off })),
         }));
       } else if (l.synced) {
         lines = parseLrc(l.synced).map((x) => ({ ...x, t: x.t + off }));
@@ -600,6 +614,7 @@
         fplBody.innerHTML = '';
         return;
       }
+      discordLyricOk = !track.explicit && lines.length >= 3;
       paintProvider(l);
       paintLines();
     } catch {
@@ -609,6 +624,7 @@
       lyricsFailAt = Date.now();
       lines = [];
       activeLine = -1;
+      discordLyricOk = false;
       body.innerHTML = '<p class="text-on-surface-variant">Could not load lyrics. Check your connection.</p>';
       lfBody.innerHTML = '';
       fplBody.innerHTML = '';
@@ -632,7 +648,7 @@
       el.innerHTML = lines
         .map((x, i) =>
           x.words
-            ? `<p class="lyric" data-l="${i}">${x.words.map((w) => `<span class="kw" data-s="${w.s}">${esc(w.w)}</span>`).join('')}</p>`
+            ? `<p class="lyric has-words" data-l="${i}">${x.words.map((w) => `<span class="kw" data-s="${w.s}">${esc(w.w)}</span>`).join('')}</p>`
             : `<p class="lyric" data-l="${i}">${esc(x.text) || '♪'}</p>`,
         )
         .join('');
@@ -794,6 +810,20 @@
   window.addEventListener('melissm:lyr-offset', () => {
     lyricsFor = '';
     void loadLyrics();
+  });
+  window.addEventListener('melissm:lyrics-no-space', () => {
+    lyricsFor = '';
+    void loadLyrics();
+  });
+  window.addEventListener('melissm:discord-lyrics', () => {
+    const t = current();
+    if (!t) return;
+    if (discordLyricsEnabled() && !t.explicit && lyricsFor !== t.id) void loadLyrics();
+    if (discordLyricsEnabled() && !t.explicit && lyricsFor === t.id && discordLyricOk && activeLine >= 0) {
+      pushDiscordLyric(t.id, lines[activeLine]?.text.trim() || DISCORD_PLACEHOLDER);
+    } else {
+      pushDiscordLyric(t.id, DISCORD_PLACEHOLDER);
+    }
   });
   const editBack = () => $('ly-edit-back');
   let editorOpen = false;
@@ -1012,7 +1042,8 @@
       $('fp-vol-icon').textContent = icon;
     }
     renderQueue(s);
-    if (has && (fsOpen || full.classList.contains('fp-lyr') || !panel.classList.contains('translate-x-[115%]'))) loadLyrics();
+    const lyricsVisible = fsOpen || full.classList.contains('fp-lyr') || !panel.classList.contains('translate-x-[115%]');
+    if (has && (lyricsVisible || (discordLyricsEnabled() && !t.explicit))) loadLyrics();
     if (lines.length) {
       const i = lines.findLastIndex((l) => l.t <= s.position + 0.15);
       if (i !== activeLine) {
@@ -1032,18 +1063,25 @@
         activeLine = i;
       }
       const line = lines[i];
-      if (line?.words && fsOpen) {
-        lfBody.querySelectorAll<HTMLElement>(`.kw.on-word`).forEach((w) => w.classList.remove('on-word'));
-        for (const w of lfBody.querySelectorAll<HTMLElement>(`[data-l="${i}"] .kw`)) {
-          if (+w.dataset.s! <= s.position + 0.15) w.classList.add('on-word');
+      if (line?.words) {
+        const views: HTMLElement[] = [];
+        if (fsOpen) views.push(lfBody);
+        if (full.classList.contains('fp-lyr')) views.push(fplBody);
+        if (!panel.classList.contains('translate-x-[115%]')) views.push(body);
+        for (const el of views) {
+          for (const w of el.querySelectorAll<HTMLElement>(`[data-l="${i}"] .kw`)) {
+            w.classList.toggle('on-word', +w.dataset.s! <= s.position + 0.15);
+          }
         }
       }
-      if (line?.words && full.classList.contains('fp-lyr')) {
-        fplBody.querySelectorAll<HTMLElement>(`.kw.on-word`).forEach((w) => w.classList.remove('on-word'));
-        for (const w of fplBody.querySelectorAll<HTMLElement>(`[data-l="${i}"] .kw`)) {
-          if (+w.dataset.s! <= s.position + 0.15) w.classList.add('on-word');
-        }
-      }
+    }
+    if (has) {
+      const lyric = discordLyricsEnabled() && discordLyricOk && lyricsFor === t.id && activeLine >= 0
+        ? lines[activeLine]?.text.trim() || DISCORD_PLACEHOLDER
+        : DISCORD_PLACEHOLDER;
+      pushDiscordLyric(t.id, lyric);
+    } else {
+      pushDiscordLyric('', '');
     }
   });
 </script>
