@@ -45,6 +45,7 @@
 - Live Material 3 Expressive theming from your wallpaper via Matugen, or any color you like
 - System palette fallback when wallpaper extraction gives up
 - MPRIS controls, so it shows up in your media widget with lyrics
+- Discord Rich Presence, so your profile shows your name, the song, artist and album art while Discord is open
 - Search, Home, Album, Artist, Playlist, Library and History
 - Native queue: play next, add to queue, reorder, radio, clear upcoming
 - Gapless playback and optional crossfade

@@ -7,6 +7,7 @@ import {
   lyricsSetOffset,
   lyricsSetProvider,
   setAutoload,
+  setDiscordRp,
   setEq,
   setHideExplicit,
   setPanelClose,
@@ -64,6 +65,7 @@ const syncRuntime = async () => {
   } catch {}
   void setAutoload(settings.autoload !== '0');
   void setRestoreQueue(settings.restore_queue !== '0');
+  void setDiscordRp(settings.discord_rp !== '0');
   void setPanelClose(settings.panel_close !== '0');
   void setHideExplicit(localStorage.getItem('melissm.explicit') === '1');
   void lyricsSetProvider('lrclib', settings.lyr_lrclib !== '0');

@@ -1,6 +1,7 @@
 mod audio;
 mod crypto;
 mod cache;
+mod discord;
 mod innertube;
 mod log;
 mod lyrics;
@@ -59,6 +60,7 @@ struct AppState {
     player: Player,
     store: std::sync::Arc<Store>,
     cache: Cache,
+    discord: discord::Discord,
     info: Mutex<PlayerInfo>,
     tray: Mutex<Option<TrayIcon>>,
     queue: Mutex<QueueState>,
@@ -186,6 +188,12 @@ fn push_flags(app: &AppHandle) {
     mpris::update_flags(shuffle, repeat);
 }
 
+fn discord_refresh(app: &AppHandle) {
+    if let Some(state) = app.try_state::<AppState>() {
+        state.discord.refresh();
+    }
+}
+
 fn update_now_playing(app: &AppHandle, t: &Track) {
     let state = app.state::<AppState>();
     {
@@ -196,6 +204,7 @@ fn update_now_playing(app: &AppHandle, t: &Track) {
     refresh_tray(app);
     #[cfg(target_os = "linux")]
     mpris::update_track(t.title.clone(), t.artist.clone(), t.album.clone(), t.thumbnail.clone());
+    discord_refresh(app);
 }
 
 fn update_artwork(app: AppHandle, t: Track) {
@@ -497,6 +506,7 @@ async fn advance(app: AppHandle, force: Option<usize>, manual: bool) {
             info.playing = false;
         }
         refresh_tray(&app);
+        discord_refresh(&app);
         return;
     };
     start_index(app.clone(), next, true).await;
@@ -621,7 +631,10 @@ fn skip_prev(app: &AppHandle) {
     let state = app.state::<AppState>();
     let pos = *state.position.lock().unwrap_or_else(|e| e.into_inner());
     if pos > 4.0 {
+        let state = app.state::<AppState>();
+        *state.position.lock().unwrap_or_else(|e| e.into_inner()) = 0.0;
         state.player.send(Cmd::Seek(0.0));
+        discord_refresh(app);
         return;
     }
     let target = {
@@ -739,7 +752,11 @@ pub fn native_action(app: &AppHandle, action: &str) {
         s => {
             if let Some(v) = s.strip_prefix("seek:") {
                 if let Ok(t) = v.parse::<f64>() {
-                    app.state::<AppState>().player.send(Cmd::Seek(t));
+                    let t = t.max(0.0);
+                    let state = app.state::<AppState>();
+                    *state.position.lock().unwrap_or_else(|e| e.into_inner()) = t;
+                    state.player.send(Cmd::Seek(t));
+                    discord_refresh(app);
                 }
             } else if let Some(v) = s.strip_prefix("volume:") {
                 if let Ok(x) = v.parse::<f64>() {
@@ -929,6 +946,7 @@ fn seek(app: AppHandle, state: State<'_, AppState>, seconds: f64) {
     *state.position.lock().unwrap_or_else(|e| e.into_inner()) = t;
     state.player.send(Cmd::Seek(t));
     save_session_now(&app);
+    discord_refresh(&app);
 }
 
 #[tauri::command]
@@ -956,9 +974,23 @@ fn set_window_visible(state: State<'_, AppState>, visible: bool) {
 }
 
 #[tauri::command]
-fn set_quality(state: State<'_, AppState>, quality: String) {
+fn set_quality(app: AppHandle, state: State<'_, AppState>, quality: String) {
     *state.quality.lock().unwrap_or_else(|e| e.into_inner()) = quality.clone();
     state.store.set_setting("quality", &quality);
+    discord_refresh(&app);
+}
+
+#[tauri::command]
+fn set_discord_rp(state: State<'_, AppState>, enabled: bool) {
+    state.store.set_setting("discord_rp", if enabled { "1" } else { "0" });
+    state.discord.refresh();
+}
+
+#[tauri::command]
+fn set_profile_name(state: State<'_, AppState>, name: String) {
+    let name = name.trim().trim_start_matches('@').trim();
+    state.store.set_setting("profile_name", name);
+    state.discord.refresh();
 }
 
 #[tauri::command]
@@ -968,6 +1000,7 @@ fn get_settings(state: State<'_, AppState>) -> BTreeMap<String, String> {
         "volume", "speed", "pitch", "eq", "quality", "crossfade", "shuffle", "repeat", "autoload",
         "visualizer", "perf", "cache_enabled", "cache_limit", "auto_clean", "auto_clean_days",
         "lyr_lrclib", "lyr_lastwave", "lyrics_offset", "panel_close", "restore_queue", "reverb",
+        "discord_rp",
     ] {
         m.insert(key.to_string(), state.store.setting(key).unwrap_or_default());
     }
@@ -1711,19 +1744,25 @@ fn main() {
                                 refresh_tray(&cb_app);
                             }
                         }
+                        discord_refresh(&cb_app);
                     }
                     Event::Status { playing, position } => {
                         let mut paused = false;
+                        let mut changed = false;
                         if let Some(state) = cb_app.try_state::<AppState>() {
                             *state.position.lock().unwrap_or_else(|e| e.into_inner()) = position;
                             let mut info = state.info.lock().unwrap_or_else(|e| e.into_inner());
                             if info.playing != playing {
+                                changed = true;
                                 paused = info.playing && !playing;
                                 info.playing = playing;
                                 drop(info);
                                 drop(state);
                                 refresh_tray(&cb_app);
                             }
+                        }
+                        if changed {
+                            discord_refresh(&cb_app);
                         }
                         if paused {
                             save_session_now(&cb_app);
@@ -1770,11 +1809,13 @@ fn main() {
                 .get(queue_state.index.max(0) as usize)
                 .map(|t| (t.title.clone(), t.artist.clone()))
                 .unwrap_or_default();
+            let discord = discord::Discord::start(handle.clone());
             app.manage(AppState {
                 yt: Yt::new(),
                 player,
                 store: store.clone(),
                 cache,
+                discord,
                 info: Mutex::new(PlayerInfo {
                     playing: false,
                     shuffle,
@@ -1792,6 +1833,7 @@ fn main() {
                 restore: Mutex::new(restore_pos),
                 sleep: Mutex::new(SleepState::default()),
             });
+            discord_refresh(&handle);
             let save_app = handle.clone();
             std::thread::spawn(move || loop {
                 std::thread::sleep(std::time::Duration::from_secs(30));
@@ -1818,6 +1860,7 @@ fn main() {
                     "quit" => {
                         save_session_now(app);
                         if let Some(state) = app.try_state::<AppState>() {
+                            state.discord.shutdown();
                             state.store.save();
                         }
                         app.exit(0);
@@ -1850,7 +1893,7 @@ fn main() {
             search, suggestions, search_sections, home, playlists_for_you, album, album_more, artist, set_hide_explicit, open_external, get_queue, load_more_queue, play_tracks, play_radio, play_at,
             skip_next, skip_prev_cmd,
             toggle_play_cmd, pause, resume, seek, volume, toggle_shuffle_cmd, cycle_repeat_cmd,
-            set_window_visible, set_quality, get_settings, set_speed, set_pitch, set_eq, set_reverb, set_crossfade, set_autoload, set_restore_queue, set_sleep_timer,
+            set_window_visible, set_quality, set_discord_rp, set_profile_name, get_settings, set_speed, set_pitch, set_eq, set_reverb, set_crossfade, set_autoload, set_restore_queue, set_sleep_timer,
             cache_info, cached_tracks, uncache_song, cached_arts, cache_clear, network_ok,
             storage_stats, storage_clear_audio, storage_clear_art, storage_optimize, set_auto_clean,
             set_visualizer, set_perf, set_cache_enabled, set_cache_limit, set_visualizer_active,
@@ -1865,11 +1908,21 @@ fn main() {
         .expect("failed to build melissm")
         .run(|app, event| {
             use tauri::RunEvent;
-            if matches!(event, RunEvent::Exit | RunEvent::ExitRequested { .. }) {
-                save_session_now(app);
-                if let Some(state) = app.try_state::<AppState>() {
-                    state.store.save();
+            match event {
+                RunEvent::Exit => {
+                    save_session_now(app);
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.discord.shutdown();
+                        state.store.save();
+                    }
                 }
+                RunEvent::ExitRequested { .. } => {
+                    save_session_now(app);
+                    if let Some(state) = app.try_state::<AppState>() {
+                        state.store.save();
+                    }
+                }
+                _ => {}
             }
         });
 }

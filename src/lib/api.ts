@@ -13,6 +13,8 @@ export const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in
 export const search = (query: string) => invoke<Track[]>('search', { query });
 export const suggestions = (input: string) => invoke<string[]>('suggestions', { input });
 export const setHideExplicit = (enabled: boolean) => invoke('set_hide_explicit', { enabled });
+export const setDiscordRp = (enabled: boolean) => invoke('set_discord_rp', { enabled });
+export const setProfileName = (name: string) => invoke('set_profile_name', { name });
 export const openExternal = (url: string) => invoke('open_external', { url });
 export const loadMoreQueue = () => invoke<boolean>('load_more_queue');
 export const searchSections = (query: string, filter: string) =>

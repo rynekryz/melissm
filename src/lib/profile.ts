@@ -1,4 +1,5 @@
 import { esc } from './ui';
+import { isTauri, setProfileName } from './api';
 
 export type Profile = { name: string; genres: string[]; photo: string };
 
@@ -36,6 +37,13 @@ export function onProfileChange(fn: () => void) {
   window.addEventListener('melissm:profile', fn);
   return () => window.removeEventListener('melissm:profile', fn);
 }
+
+const syncProfileName = () => {
+  if (isTauri) void setProfileName(getProfile().name).catch(() => {});
+};
+
+syncProfileName();
+window.addEventListener('melissm:profile', syncProfileName);
 
 const readPhoto = (file: File) =>
   new Promise<string>((resolve, reject) => {

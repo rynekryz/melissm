@@ -187,6 +187,7 @@ struct PlayerAttempt {
 
 pub struct Yt {
     pub http: Client,
+    visitor_http: Client,
     streams: Mutex<HashMap<String, Stream>>,
     visitor: Mutex<Option<(String, Instant)>>,
 }
@@ -605,6 +606,11 @@ impl Yt {
                 .timeout(std::time::Duration::from_secs(20))
                 .build()
                 .expect("http client"),
+            visitor_http: Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(20))
+                .build()
+                .expect("visitor client"),
             streams: Mutex::new(HashMap::new()),
             visitor: Mutex::new(None),
         }
@@ -820,7 +826,7 @@ impl Yt {
     }
     async fn watch_page(&self, id: &str) -> Result<String, String> {
         let page = self
-            .http
+            .visitor_http
             .get(format!("https://music.youtube.com/watch?v={id}"))
             .header(header::USER_AGENT, VISIONOS_UA)
             .send()
@@ -938,10 +944,19 @@ impl Yt {
     }
 
     async fn fresh_visitor(&self, id: &str) -> String {
-        let visitor = extract_visitor(&self.watch_page(id).await.unwrap_or_default());
-        if !visitor.is_empty() {
-            *self.visitor.lock().unwrap_or_else(|e| e.into_inner()) = Some((visitor.clone(), Instant::now()));
+        let page = match self.watch_page(id).await {
+            Ok(page) => page,
+            Err(e) => {
+                crate::log::line(&format!("visitor page failed: {e}"));
+                return String::new();
+            }
+        };
+        let visitor = extract_visitor(&page);
+        if visitor.is_empty() {
+            crate::log::line("visitor page had no visitor data");
+            return String::new();
         }
+        *self.visitor.lock().unwrap_or_else(|e| e.into_inner()) = Some((visitor.clone(), Instant::now()));
         visitor
     }
 
@@ -963,6 +978,7 @@ impl Yt {
                 _ => self.fresh_visitor(id).await,
             }
         };
+        let mut last = String::new();
         for pass in 0..2 {
             if pass == 1 {
                 let refreshed = self.fresh_visitor(id).await;
@@ -972,8 +988,14 @@ impl Yt {
                 visitor = refreshed;
             }
             for attempt in Self::stream_attempts(id, &visitor) {
-                let Ok(v) = self.player(&attempt, &visitor).await else { continue };
-                if v.pointer("/playabilityStatus/status").and_then(Value::as_str) != Some("OK") {
+                let Ok(v) = self.player(&attempt, &visitor).await else {
+                    last = "player request failed".into();
+                    continue;
+                };
+                let status = v.pointer("/playabilityStatus/status").and_then(Value::as_str).unwrap_or("missing");
+                if status != "OK" {
+                    let reason = v.pointer("/playabilityStatus/reason").and_then(Value::as_str).unwrap_or("");
+                    last = if reason.is_empty() { format!("status {status}") } else { format!("{status}: {reason}") };
                     continue;
                 }
                 let duration = v
@@ -1003,13 +1025,20 @@ impl Yt {
                     _ => audio.iter().copied().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)),
                 };
                 let pick = pick.or_else(|| audio.iter().copied().max_by_key(|f| f["bitrate"].as_u64().unwrap_or(0)));
-                let Some(f) = pick else { continue };
-                let Some(url) = f["url"].as_str() else { continue };
+                let Some(f) = pick else {
+                    last = "no audio formats".into();
+                    continue;
+                };
+                let Some(url) = f["url"].as_str() else {
+                    last = "missing stream url".into();
+                    continue;
+                };
                 let len = f["contentLength"]
                     .as_u64()
                     .or_else(|| f["contentLength"].as_str().and_then(|s| s.parse().ok()))
                     .unwrap_or(0);
                 if !self.media_ok(url, attempt.ua, len).await {
+                    last = format!("media check failed for {}", f["itag"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "audio".into()));
                     continue;
                 }
                 let url = url.to_string();
@@ -1025,7 +1054,7 @@ impl Yt {
                 return Ok((url, duration, ua));
             }
         }
-        Err("no playable stream".into())
+        Err(if last.is_empty() { "no playable stream".into() } else { format!("no playable stream ({last})") })
     }
 }
 
