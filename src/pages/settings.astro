@@ -895,13 +895,9 @@ import Layout from '../layouts/Layout.astro';
       const duration = track ? s.duration || track.duration || 0 : 0;
       const position = track ? Math.min(Math.max(0, s.position), duration) : 0;
       const art = track?.thumbnail || '';
-      discordPreviewHead.textContent = 'Listening to Melissm';
-      discordPreviewTitle.textContent = track ? tag || track.title : 'Nothing playing';
-      discordPreviewMeta.textContent = track
-        ? tag
-          ? `${track.title} · ${track.artist || 'Unknown artist'} · ${discordQuality(s.quality)}`
-          : `${track.artist || 'Unknown artist'} · ${discordQuality(s.quality)}`
-        : 'Play a song to preview';
+      discordPreviewHead.textContent = tag ? `Listening to Melissm • ${tag}` : 'Listening to Melissm';
+      discordPreviewTitle.textContent = track ? track.title : 'Nothing playing';
+      discordPreviewMeta.textContent = track ? `${track.artist || 'Unknown artist'} · ${discordQuality(s.quality)}` : 'Play a song to preview';
       discordPreviewAlbum.textContent = track ? track.album || track.title : 'Album appears here';
       discordPreviewCurrent.textContent = discordTime(position);
       discordPreviewDuration.textContent = discordTime(duration);

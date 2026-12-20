@@ -393,12 +393,12 @@ fn activity_command(snapshot: &Snapshot) -> String {
         _ => "Auto",
     };
     let profile = snapshot.profile.trim().trim_start_matches('@').trim();
-    let profile = if profile.is_empty() { String::new() } else { format!("@{profile}") };
-    let (details, state_text) = if profile.is_empty() {
-        (title.clone(), truncate(&format!("{artist} · {quality}"), MAX_TEXT))
+    let name = if profile.is_empty() {
+        "Melissm".to_string()
     } else {
-        (truncate(&profile, MAX_TEXT), truncate(&format!("{title} · {artist} · {quality}"), MAX_TEXT))
+        truncate(&format!("Melissm • @{profile}"), MAX_TEXT)
     };
+    let state_text = truncate(&format!("{artist} · {quality}"), MAX_TEXT);
     let now = unix_ms();
     let start = now.saturating_sub((snapshot.position.max(0.0) * 1000.0) as u64);
     let duration = (snapshot.duration.max(0.0) * 1000.0) as u64;
@@ -416,8 +416,8 @@ fn activity_command(snapshot: &Snapshot) -> String {
     };
     let activity = json!({
         "type": 2,
-        "name": "Melissm",
-        "details": details,
+        "name": name,
+        "details": title,
         "state": state_text,
         "timestamps": timestamps,
         "assets": {
@@ -548,8 +548,9 @@ mod tests {
         snapshot.profile = "@Ryne".into();
         let value: Value = serde_json::from_str(&activity_command(&snapshot)).unwrap();
         let activity = &value["args"]["activity"];
-        assert_eq!(activity["details"].as_str(), Some("@Ryne"));
-        assert_eq!(activity["state"].as_str(), Some("Song · Artist · Max"));
+        assert_eq!(activity["name"].as_str(), Some("Melissm • @Ryne"));
+        assert_eq!(activity["details"].as_str(), Some("Song"));
+        assert_eq!(activity["state"].as_str(), Some("Artist · Max"));
     }
 
     #[test]
