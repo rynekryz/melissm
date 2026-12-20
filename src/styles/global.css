@@ -151,7 +151,7 @@ html.battery-saver { scroll-behavior: auto; }
 #lyr-full.open .lyr-fs-pop { transform: none; opacity: 1; }
 #lyr-full .lyric { font-size: clamp(2.25rem, 5vw, 3.75rem); line-height: 1.35; font-weight: 600; letter-spacing: -0.01em; }
 #lyr-full .lyric { color: var(--md-sys-color-on-surface); opacity: 0.45; transition: opacity 0.35s; }
-#lyr-full .lyric.on { opacity: 1; }
+#lyr-full .lyric.on { opacity: 1; color: var(--md-sys-color-on-surface); }
 #lyr-full .lyric.on .kw.on-word { color: var(--md-sys-color-primary); opacity: 1; }
 #lyr-full .lyric.on .kw { opacity: 0.55; transition: opacity 0.25s, color 0.2s; }
 

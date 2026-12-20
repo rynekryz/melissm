@@ -51,6 +51,25 @@ impl Lyrics {
     }
 }
 
+fn normalize_karaoke(lines: &mut [KLine]) {
+    for line in lines {
+        let Some(words) = line.words.as_mut() else { continue };
+        if !line.text.chars().any(char::is_whitespace) {
+            continue;
+        }
+        for i in 0..words.len() {
+            let ends_space = words[i].t.chars().last().is_some_and(char::is_whitespace);
+            let next_space = words
+                .get(i + 1)
+                .and_then(|w| w.t.chars().next())
+                .is_some_and(char::is_whitespace);
+            if i + 1 < words.len() && !ends_space && !next_space {
+                words[i].t.push(' ');
+            }
+        }
+    }
+}
+
 fn parse_lrc(text: &str) -> Vec<KLine> {
     let mut out = vec![];
     for l in text.lines() {
@@ -237,6 +256,7 @@ fn lastwave_from_value(v: Value) -> Option<Lyrics> {
             Some(KLine { text, start: l.start / 1000.0, words })
         })
         .collect();
+    normalize_karaoke(&mut lines);
     if lines.is_empty() {
         return None;
     }
@@ -311,7 +331,10 @@ pub async fn fetch(store: &Store, http: &Client, id: &str, title: &str, artist: 
         }
     };
     let usable = |raw: &str| -> Option<Lyrics> {
-        let l = serde_json::from_str::<Lyrics>(raw).ok()?;
+        let mut l = serde_json::from_str::<Lyrics>(raw).ok()?;
+        if let Some(lines) = l.karaoke.as_mut() {
+            normalize_karaoke(lines);
+        }
         let allowed = match l.provider.as_str() {
             "NetEase" => false,
             "Lastwave Lyrics" => enabled("lyr_lastwave"),
@@ -355,7 +378,7 @@ mod tests {
         let v = serde_json::json!({
             "lines": [
                 { "start": 1500.0, "text": "hello world", "words": [
-                    { "start": 1500.0, "text": "hello " },
+                    { "start": 1500.0, "text": "hello" },
                     { "start": 1900.0, "text": "world" }
                 ]},
                 { "start": 3250.5, "text": "second line" }
@@ -366,8 +389,40 @@ mod tests {
         assert_eq!(l.synced.as_deref(), Some("[00:01.50]hello world\n[00:03.25]second line"));
         let k = l.karaoke.expect("karaoke");
         assert_eq!(k.len(), 2);
-        assert_eq!(k[0].words.as_ref().unwrap()[1].t, "world");
+        assert_eq!(k[0].words.as_ref().unwrap().iter().map(|w| w.t.as_str()).collect::<String>(), "hello world");
         assert!((k[1].start - 3.2505).abs() < 0.0001);
+    }
+
+    #[test]
+    fn repairs_cached_word_spacing() {
+        let mut lines = vec![KLine {
+            text: "hello world".into(),
+            start: 0.0,
+            words: Some(vec![
+                Word { t: "hello".into(), s: 0.0 },
+                Word { t: "world".into(), s: 0.5 },
+            ]),
+        }];
+        normalize_karaoke(&mut lines);
+        let words = lines[0].words.as_ref().unwrap();
+        assert_eq!(words.iter().map(|w| w.t.as_str()).collect::<String>(), "hello world");
+    }
+
+    #[test]
+    fn keeps_cjk_words_unspaced() {
+        let mut lines = vec![KLine {
+            text: "你好世界".into(),
+            start: 0.0,
+            words: Some(vec![
+                Word { t: "你".into(), s: 0.0 },
+                Word { t: "好".into(), s: 0.1 },
+                Word { t: "世".into(), s: 0.2 },
+                Word { t: "界".into(), s: 0.3 },
+            ]),
+        }];
+        normalize_karaoke(&mut lines);
+        let words = lines[0].words.as_ref().unwrap();
+        assert_eq!(words.iter().map(|w| w.t.as_str()).collect::<String>(), "你好世界");
     }
 
     #[test]
